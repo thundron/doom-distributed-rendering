@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none';">
+  <title>DoomSwarm · Distributed Doom</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="update-banner" class="update-banner hidden" role="status">
+    <span id="update-text">Update available</span>
+    <button id="update-action" type="button" class="btn-accent hidden">Apply &amp; Restart</button>
+  </div>
+
+  <main>
+    <header class="topbar">
+      <div class="brand">
+        <h1>DoomSwarm</h1>
+        <span id="app-version" class="version">v0.1.0</span>
+        <span id="badge" class="badge offline">OFFLINE</span>
+        <span id="player-badge" class="badge player hidden"></span>
+        <span id="endpoint-pill" class="endpoint-pill hidden"></span>
+      </div>
+
+      <div class="metrics" aria-label="Live telemetry">
+        <span class="metric"><strong id="m-fps">—</strong> <small>Display</small></span>
+        <span class="metric"><strong id="m-hz">—</strong> <small>Server</small></span>
+        <span class="metric"><strong id="m-rtt">—</strong> <small>RTT ms</small></span>
+        <span class="metric"><strong id="m-kbps">—</strong> <small>KB/s</small></span>
+        <span class="metric"><strong id="m-layer">—</strong> <small>Layer</small></span>
+        <span class="metric"><strong id="m-workers">0</strong> <small>Workers</small></span>
+      </div>
+
+      <div class="actions">
+        <button id="btn-local-top" type="button" class="btn-local">Local Node</button>
+        <button id="btn-restart-map" type="button" title="Restart current map or multiplayer match" disabled>Restart</button>
+        <button id="look" type="button" aria-pressed="false">Mouse look</button>
+        <button id="reconnect" type="button">Reconnect</button>
+        <button id="toggle-identity" type="button" class="btn-identity" aria-expanded="false" aria-controls="identity-drawer" title="Player identity &amp; game crossover">
+          <span id="id-dot" class="id-dot" aria-hidden="true"></span><span id="id-top-label">ID: Player</span>
+        </button>
+        <button id="toggle-connect" type="button" class="btn-primary" aria-expanded="false">Connect</button>
+      </div>
+    </header>
+
+    <div class="status-strip">
+      <span id="status" role="status">Ready · start an ad-hoc local Doom node or connect to a remote swarm</span>
+      <span class="notice-group">
+        <span id="notice" class="notice" role="alert"></span>
+        <button id="notice-local-btn" type="button" class="btn-inline-local hidden">Start Local Node</button>
+      </span>
+    </div>
+
+    <section id="connect-drawer" class="drawer hidden" aria-label="Swarm connection settings">
+      <div class="drawer-grid">
+        <label class="field span-2">
+          <span>Swarm Join Code, WebSocket URL, or 64-hex DHT Key</span>
+          <input id="join-input" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="doomswarm://join#...  |  ws://192.168.x.x:8081/play  |  64-hex DHT key">
+        </label>
+
+        <label class="field">
+          <span>Transport Mode</span>
+          <select id="transport-mode">
+            <option value="auto">Auto (LAN → HyperDHT)</option>
+            <option value="dht">HyperDHT P2P</option>
+            <option value="ws">Direct WS</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Invite Token (optional override)</span>
+          <input id="invite-input" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="Auto-filled from join code">
+        </label>
+
+        <label class="field">
+          <span>DHT Bootstrap (optional)</span>
+          <input id="bootstrap-input" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="public (default) or host:port">
+        </label>
+
+        <div class="drawer-actions">
+          <button id="btn-local-drawer" type="button" class="btn-local">Local Node</button>
+          <button id="btn-connect" type="button" class="btn-primary">Connect</button>
+          <button id="btn-disconnect" type="button">Disconnect</button>
+        </div>
+      </div>
+      <p id="join-preview" class="join-preview dim"></p>
+    </section>
+
+    <section class="stage">
+      <canvas id="game" width="960" height="600" tabindex="0" aria-label="Doom game display">
+        This client needs a canvas.
+      </canvas>
+      <pre id="hud" class="hud" aria-hidden="true"></pre>
+      <div id="stage-overlay" class="stage-overlay">
+        <div class="overlay-card">
+          <h2 id="overlay-title">DoomSwarm</h2>
+          <p id="overlay-status">Connect to a swarm with a Join Code, or start an ad-hoc local Doom node on this machine for single-player.</p>
+          <div class="overlay-actions">
+            <button id="btn-local-overlay" type="button" class="btn-local-primary">Start Local Node (Single Player)</button>
+            <button id="btn-connect-overlay" type="button" class="btn-primary">Connect to Swarm</button>
+          </div>
+          <p id="overlay-hint" class="dim">Spawns an ad-hoc local Freedoom node with a freshly generated Ed25519 key — WebGL2 FSR 3-style / xBRZ upscaling &amp; 60/120 Hz frame gen included.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="controls" aria-label="Rendering and frame generation controls">
+      <label id="mode-field">
+        Mode
+        <select id="mode">
+          <option value="coop">Co-op (Shared Map &middot; 4P)</option>
+          <option value="deathmatch">Deathmatch (PvP &middot; 4P)</option>
+          <option value="solo">Solo (Single Player)</option>
+        </select>
+      </label>
+
+      <label>
+        Node render scale
+        <select id="scale">
+          <option value="2">160&times;100 Quarter (4x lighter)</option>
+          <option value="2x1">160&times;200 Half-X</option>
+          <option value="1">320&times;200 Native</option>
+        </select>
+      </label>
+
+      <label>
+        Strategy
+        <select id="strategy">
+          <option value="split">Split (2 workers)</option>
+          <option value="tiles">Tiles (3 workers)</option>
+          <option value="race-full">Race Full</option>
+          <option value="race-tiles">Race Tiles</option>
+          <option value="adaptive">Adaptive Race</option>
+          <option value="full">Whole Frame</option>
+        </select>
+      </label>
+
+      <label>
+        Client upscaler
+        <select id="upscale">
+          <option value="cas">FSR 3 (EASU + TAAU + RCAS)</option>
+          <option value="xbrz">xBRZ (Edge Contour + TAAU)</option>
+          <option value="bilinear">Bilinear</option>
+          <option value="nearest">Nearest (Crisp Pixels)</option>
+        </select>
+      </label>
+
+      <label>
+        Client frame gen
+        <select id="framegen">
+          <option value="motion">FSR 3 Optical Flow</option>
+          <option value="extrapolate">FSR 3 Flow + Live Yaw</option>
+          <option value="blend">Temporal Blend</option>
+          <option value="off">Off (35 Hz)</option>
+        </select>
+      </label>
+
+      <label class="split-field">
+        Split-compare <span id="split-value">0%</span>
+        <input id="split" type="range" min="0" max="100" value="0" aria-label="Split compare percentage">
+      </label>
+    </section>
+
+    <section id="identity-drawer" class="drawer hidden" aria-label="Player identity and game crossover">
+      <h2 class="drawer-title">Player Identity</h2>
+      <div class="drawer-grid">
+        <label class="field">
+          <span>Handle</span>
+          <input id="id-name" type="text" maxlength="24" spellcheck="false" autocomplete="off" placeholder="Player">
+        </label>
+        <div class="field">
+          <span>&nbsp;</span>
+          <button id="id-save-name" type="button">Save Handle</button>
+        </div>
+        <div class="id-fingerprint span-2">
+          <div><small>Device Key</small> <code id="id-short">—</code></div>
+          <div><small>Keet ID</small> <code id="id-keet">Local Ed25519</code></div>
+          <div><span id="id-arrived" class="id-arrived hidden"></span></div>
+          <button id="id-copy-public" type="button">Copy Public ID</button>
+        </div>
+      </div>
+
+      <h2 class="drawer-title">Keet Identity Link <small>(keet-identity-key v1)</small></h2>
+      <div class="drawer-grid">
+        <label class="field span-2">
+          <span>Keet 24-word recovery phrase, delegated deviceProof, or doomswarm://attest#... URI</span>
+          <input id="id-keet-input" type="password" spellcheck="false" autocomplete="off" placeholder="24-word phrase  |  deviceProof (base64url)  |  doomswarm://attest#...">
+        </label>
+        <p class="dim span-2 id-note">Mnemonic is used once locally to sign a device proof and immediately discarded; never saved.</p>
+        <div class="actions span-2">
+          <button id="id-link-keet" type="button" class="btn-primary">Link Keet</button>
+          <button id="id-unlink-keet" type="button">Unlink Keet</button>
+          <button id="id-copy-device-key" type="button">Copy Device Key</button>
+          <button id="id-copy-attest-req" type="button">Copy Attest Request</button>
+        </div>
+      </div>
+
+      <details id="id-delegate" class="id-portable">
+        <summary>Delegate Keet Proof to Another App / Device</summary>
+        <p class="dim id-note">Chain this device's Keet proof to another app without sharing any recovery phrase.</p>
+        <div class="drawer-grid">
+          <label class="field span-2">
+            <span>Target device public key</span>
+            <input id="id-delegate-target" type="text" spellcheck="false" autocomplete="off" placeholder="64-hex or 52-char z32">
+          </label>
+          <label class="field">
+            <span>Target scheme</span>
+            <select id="id-delegate-scheme">
+              <option value="doomswarm">doomswarm</option>
+              <option value="pearsnake">pearsnake</option>
+            </select>
+          </label>
+          <div class="actions span-2">
+            <button id="id-delegate-mint" type="button" class="btn-primary">Mint Delegated Proof</button>
+            <button id="id-delegate-copy" type="button" disabled>Copy Attest URI</button>
+          </div>
+          <label class="field span-2">
+            <span>Delegated attest URI</span>
+            <input id="id-delegate-uri" type="text" readonly spellcheck="false" placeholder="doomswarm://attest#...">
+          </label>
+        </div>
+      </details>
+
+      <h2 class="drawer-title">Game Crossover <small>pear-snake transfer testing</small></h2>
+      <div class="drawer-grid">
+        <label class="field">
+          <span>Target game</span>
+          <select id="id-target">
+            <option value="pear-snake">pear-snake</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Custom URI scheme</span>
+          <input id="id-scheme" type="text" value="pearsnake" spellcheck="false" autocomplete="off">
+        </label>
+        <div class="actions span-2">
+          <button id="id-transfer" type="button" class="btn-primary">Transfer to pear-snake</button>
+          <button id="id-launch" type="button" disabled>Launch URI</button>
+        </div>
+        <label class="field span-2">
+          <span>Generated transfer URI</span>
+          <input id="id-uri" type="text" readonly spellcheck="false" placeholder="pearsnake://transfer#…">
+        </label>
+        <pre id="id-preview" class="id-preview span-2" aria-label="Decoded transfer JSON"></pre>
+        <label class="field span-2">
+          <span>Receive / Test Incoming Transfer</span>
+          <input id="id-incoming" type="text" spellcheck="false" autocomplete="off" placeholder="doomswarm://transfer#…">
+        </label>
+        <div class="actions span-2">
+          <button id="id-apply-transfer" type="button">Apply Transfer</button>
+        </div>
+      </div>
+
+      <details id="id-portable" class="id-portable">
+        <summary>Portable Profile (Testing)</summary>
+        <p class="dim id-note">Contains the private seed. Same-machine testing only.</p>
+        <div class="actions">
+          <button id="id-copy-profile" type="button">Copy Profile JSON</button>
+          <button id="id-import-profile" type="button">Import Profile</button>
+        </div>
+        <textarea id="id-profile" rows="5" spellcheck="false" placeholder="pear-player-identity/1 JSON"></textarea>
+      </details>
+      <p id="id-status" class="dim id-status" role="status"></p>
+    </section>
+
+    <details id="swarm-panel">
+      <summary>Swarm &amp; Layers</summary>
+      <p class="dim" id="swarm-summary">Waiting for swarm telemetry&hellip;</p>
+      <table>
+        <thead>
+          <tr>
+            <th>Container</th>
+            <th>Transport</th>
+            <th>Slots</th>
+            <th>Painted</th>
+            <th>Mean render</th>
+          </tr>
+        </thead>
+        <tbody id="workers"></tbody>
+      </table>
+      <h3 class="players-title">Connected Players</h3>
+      <table id="players-table">
+        <thead>
+          <tr>
+            <th>Slot/Color</th>
+            <th>Player</th>
+            <th>Identity</th>
+            <th>From</th>
+          </tr>
+        </thead>
+        <tbody id="players-body"></tbody>
+      </table>
+    </details>
+
+    <p class="help">
+      <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows move &middot;
+      <kbd>Space</kbd> fire &middot; <kbd>E</kbd> use.
+      Mouse look is optional: press <strong>Mouse look</strong>, then click the game.
+      <kbd>Esc</kbd> releases the pointer.
+    </p>
+  </main>
+
+  <script src="vendor/protocol.js"></script>
+  <script src="vendor/render-gpu.js"></script>
+  <script src="vendor/dht-wire.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

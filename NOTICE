@@ -1,0 +1,9 @@
+Third-party notices
+-------------------
+
+This repository incorporates or builds against the following third-party works, each under its own license:
+
+- DoomGeneric (https://github.com/ozkl/doomgeneric), GPL-2.0. Its license text is the GNU General Public License version 2 reproduced in LICENSE.
+- Freedoom Phase 1 IWAD (freedoom1.wad, Freedoom 0.12.1), BSD-3-Clause. The build downloads it with its COPYING.txt and CREDITS.txt, which are copied into build/ locally and are not redistributed in this repository.
+
+The following project files carry an SPDX header of GPL-2.0-or-later (see the header of each file): engine/worker.c, session/quorum.mjs, session/quorum-controller.mjs, and scripts/bench-quorum-failover.mjs. Dependencies in package.json and package-lock.json keep their own licenses.

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Distributed Doom · Controller</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/viewer.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Distributed Doom</h1>
+      <p>Single-player Freedoom · 35 logical tics/s · silent</p>
+    </header>
+    <div class="toolbar">
+      <details id="setup-menu" class="setup-menu" hidden>
+        <summary id="setup-summary">Setup: <span id="setup-current">loading…</span></summary>
+        <div class="setup-panel">
+          <label for="setup-select">Network setup</label>
+          <select id="setup-select"></select>
+          <div id="setup-map" class="setup-map"></div>
+          <p id="setup-choice" class="hint" aria-live="polite"></p>
+          <p id="setup-hint" class="hint" aria-live="polite"></p>
+          <button id="setup-apply" type="button" disabled>Apply and restart level</button>
+        </div>
+      </details>
+      <p id="status" role="status">Connecting…</p>
+      <button id="look" type="button" aria-pressed="false" aria-describedby="input-mode" disabled>Mouse look</button>
+      <button id="spare" type="button" hidden disabled>Use warm spare</button>
+      <button id="connect" type="button" disabled>Reconnect (new game)</button>
+    </div>
+    <p id="input-mode" class="input-mode" aria-live="polite">Mouse look off · cursor free</p>
+    <p id="notice" role="status" hidden></p>
+    <section class="screen" aria-label="Game screen">
+      <canvas id="game" width="320" height="200" tabindex="0" aria-label="Freedoom game display" aria-describedby="input-mode">
+        This viewer needs an HTML canvas.
+      </canvas>
+      <dl class="metrics" aria-label="Latest painted frame metrics">
+        <div><dt>Source / tic</dt><dd id="source">—</dd></div>
+        <div><dt>Controller → frame</dt><dd id="elapsed">—</dd></div>
+        <div><dt>Left / right tile</dt><dd id="tiles">—</dd></div>
+        <div><dt>Tile skew</dt><dd id="skew">—</dd></div>
+        <div><dt>Paint rate</dt><dd id="fps">0.0 fps</dd></div>
+      </dl>
+    </section>
+    <details id="fleet-hud" class="fleet-hud" hidden>
+      <summary>Fleet peers · <span id="fleet-summary"></span></summary>
+      <div class="fleet-panel">
+        <p id="fleet-used" class="hint"></p>
+        <p id="fleet-totals" class="hint"></p>
+        <div class="fleet-scroll">
+          <table>
+            <caption>Per-peer contributions since this setup started</caption>
+            <thead>
+              <tr><th scope="col">Peer</th><th scope="col">Location</th><th scope="col">Slot</th><th scope="col">Sent</th><th scope="col">Received</th><th scope="col">Painted</th><th scope="col">Frame bytes</th><th scope="col">Unused bytes</th><th scope="col">Latency</th><th scope="col">RTT</th><th scope="col">State</th></tr>
+            </thead>
+            <tbody id="fleet-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+    <p class="help"><kbd>↑</kbd> / <kbd>↓</kbd> or <kbd>W</kbd> / <kbd>S</kbd> move ·
+      <kbd>←</kbd> / <kbd>→</kbd> turn · <kbd>A</kbd> / <kbd>D</kbd> strafe ·
+      <kbd>Space</kbd> fire · <kbd>E</kbd> use</p>
+    <p class="help">Mouse look is optional and off by default: press <strong>Mouse look</strong>, then click the game view. Mouse moves turn left and right only; <kbd>Esc</kbd> releases the pointer. Tile times and skew use controller arrival times. Frame latency excludes browser paint.</p>
+  </main>
+</body>
+</html>

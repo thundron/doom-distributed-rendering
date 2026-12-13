@@ -1,0 +1,607 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Epoch-fenced 3-voter quorum for DoomSwarm's per-tic input log.
+//
+// Voters are loopback-only HTTP servers backed by node:sqlite (WAL). A
+// controller commits each tic to a majority in parallel. Takeover fences a
+// majority at a higher epoch, so a stale controller's commits are rejected.
+// No external dependencies: node:sqlite, node:http, node:crypto only.
+import { DatabaseSync } from 'node:sqlite'
+import { Agent, createServer, request as httpRequest } from 'node:http'
+import { timingSafeEqual } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
+import { MAX_PLAYERS, MAX_SEQ, validateCommand, validateMultiCommand } from '../transport/protocol.mjs'
+
+const SINGLE_BYTES = 9
+const MULTI_HEADER_BYTES = 6
+const MULTI_CMD_BYTES = 5
+const MAX_BODY_BYTES = 1 << 20
+const MAX_FENCE_ATTEMPTS = 5
+const MAX_ID_CHARS = 256
+
+// ---- Binary tic codec ------------------------------------------------------
+// Single player: seq:u32BE, forward:i8, side:i8, turn:i16BE, buttons:u8 (9 B).
+// Multiplayer:   seq:u32BE, flags:u8 (0), players:u8, then P x
+//                forward:i8, side:i8, turn:i16BE, buttons:u8 (6 + 5P B).
+// 9 never equals 6 + 5P for an integer P, so lengths are unambiguous.
+
+function writeCmd(out, off, c) {
+  out.writeInt8(c.forward, off)
+  out.writeInt8(c.side, off + 1)
+  out.writeInt16BE(c.turn, off + 2)
+  out.writeUInt8(c.buttons, off + 4)
+}
+
+function readCmd(buf, off) {
+  return { forward: buf.readInt8(off), side: buf.readInt8(off + 1), turn: buf.readInt16BE(off + 2), buttons: buf[off + 4] }
+}
+
+export function encodeTicPayload(cmd) {
+  if (!Array.isArray(cmd?.cmds)) {
+    validateCommand(cmd, cmd?.seq)
+    const out = Buffer.alloc(SINGLE_BYTES)
+    out.writeUInt32BE(cmd.seq, 0)
+    writeCmd(out, 4, cmd)
+    return out
+  }
+  validateMultiCommand(cmd, cmd.seq)
+  const count = cmd.cmds.length
+  const out = Buffer.alloc(MULTI_HEADER_BYTES + count * MULTI_CMD_BYTES)
+  out.writeUInt32BE(cmd.seq, 0)
+  out[4] = 0
+  out[5] = count
+  for (let i = 0; i < count; i++) writeCmd(out, MULTI_HEADER_BYTES + i * MULTI_CMD_BYTES, cmd.cmds[i])
+  return out
+}
+
+export function decodeTicPayload(buf) {
+  if (!Buffer.isBuffer(buf)) buf = Buffer.from(buf)
+  if (buf.length === SINGLE_BYTES) {
+    const seq = buf.readUInt32BE(0)
+    if (seq < 1 || seq > MAX_SEQ) throw new Error(`invalid tic seq ${seq}`)
+    return { seq, ...readCmd(buf, 4) }
+  }
+  if (buf.length < MULTI_HEADER_BYTES + MULTI_CMD_BYTES) throw new Error(`invalid tic payload length ${buf.length}`)
+  const seq = buf.readUInt32BE(0)
+  const count = buf[5]
+  if (seq < 1 || seq > MAX_SEQ) throw new Error(`invalid tic seq ${seq}`)
+  if (buf[4] !== 0) throw new Error('invalid tic payload flags')
+  if (count < 1 || count > MAX_PLAYERS || buf.length !== MULTI_HEADER_BYTES + count * MULTI_CMD_BYTES) {
+    throw new Error(`invalid multiplayer tic payload length ${buf.length}`)
+  }
+  const cmds = []
+  for (let i = 0; i < count; i++) cmds.push(readCmd(buf, MULTI_HEADER_BYTES + i * MULTI_CMD_BYTES))
+  return { seq, cmds }
+}
+
+// ---- Errors ----------------------------------------------------------------
+
+export class StaleEpochError extends Error {
+  constructor(message, { sessionId, epoch, currentEpoch } = {}) {
+    super(message)
+    this.name = 'StaleEpochError'
+    this.sessionId = sessionId
+    this.epoch = epoch
+    this.currentEpoch = currentEpoch
+  }
+}
+
+export class QuorumUnavailableError extends Error {
+  constructor(message, { needed, reachable } = {}) {
+    super(message)
+    this.name = 'QuorumUnavailableError'
+    this.needed = needed
+    this.reachable = reachable
+  }
+}
+
+class HttpError extends Error {
+  constructor(status, body) {
+    super(body?.error ?? `HTTP ${status}`)
+    this.status = status
+    this.body = body
+  }
+}
+
+// ---- Voter -----------------------------------------------------------------
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS sessions (
+  session_id TEXT PRIMARY KEY,
+  epoch INTEGER NOT NULL,
+  owner_id TEXT NOT NULL,
+  players INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tics (
+  session_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  epoch INTEGER NOT NULL,
+  payload BLOB NOT NULL,
+  PRIMARY KEY (session_id, seq)
+);
+CREATE TABLE IF NOT EXISTS closures (
+  session_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL,
+  owner_id TEXT NOT NULL,
+  last_seq INTEGER NOT NULL,
+  PRIMARY KEY (session_id, epoch)
+);
+`
+
+function sessionJson(row) {
+  return { sessionId: row.session_id, epoch: row.epoch, ownerId: row.owner_id, players: row.players, createdAt: row.created_at }
+}
+
+function requireString(body, field) {
+  const v = body[field]
+  if (typeof v !== 'string' || v.length < 1 || v.length > MAX_ID_CHARS) {
+    throw new HttpError(400, { error: 'bad_request', field })
+  }
+  return v
+}
+
+function requireInt(body, field, min, max) {
+  const v = body[field]
+  if (!Number.isSafeInteger(v) || v < min || v > max) throw new HttpError(400, { error: 'bad_request', field })
+  return v
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > MAX_BODY_BYTES) {
+        reject(new HttpError(413, { error: 'body_too_large' }))
+        req.resume()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
+export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, voterId, token = null } = {}) {
+  if (host !== '127.0.0.1') throw new Error('quorum voter must bind 127.0.0.1 (loopback only)')
+  if (typeof dbPath !== 'string' || dbPath.length === 0) throw new TypeError('dbPath is required')
+  if (typeof voterId !== 'string' || voterId.length === 0) throw new TypeError('voterId is required')
+  if (token !== null && (typeof token !== 'string' || token.length === 0)) throw new TypeError('token must be a non-empty string')
+
+  const db = new DatabaseSync(dbPath)
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
+  db.exec(SCHEMA)
+  const q = {
+    getSession: db.prepare('SELECT session_id, epoch, owner_id, players, created_at FROM sessions WHERE session_id = ?'),
+    insertSession: db.prepare('INSERT INTO sessions (session_id, epoch, owner_id, players, created_at) VALUES (?, 1, ?, ?, ?)'),
+    setEpochOwner: db.prepare('UPDATE sessions SET epoch = ?, owner_id = ? WHERE session_id = ?'),
+    lastSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) AS last FROM tics WHERE session_id = ?'),
+    getTic: db.prepare('SELECT payload FROM tics WHERE session_id = ? AND seq = ?'),
+    insertTic: db.prepare('INSERT INTO tics (session_id, seq, epoch, payload) VALUES (?, ?, ?, ?)'),
+    allTics: db.prepare('SELECT seq, epoch, payload FROM tics WHERE session_id = ? ORDER BY seq'),
+    allClosures: db.prepare('SELECT epoch, owner_id, last_seq FROM closures WHERE session_id = ? ORDER BY epoch'),
+    insertClosure: db.prepare('INSERT OR REPLACE INTO closures (session_id, epoch, owner_id, last_seq) VALUES (?, ?, ?, ?)'),
+  }
+
+  // Handlers are synchronous, so SQLite access is serialized by the event loop.
+  function tx(fn) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = fn()
+      db.exec('COMMIT')
+      return result
+    } catch (err) {
+      db.exec('ROLLBACK')
+      throw err
+    }
+  }
+
+  function snapshot(sessionId) {
+    const row = q.getSession.get(sessionId)
+    if (!row) return null
+    return {
+      session: sessionJson(row),
+      tics: q.allTics.all(sessionId).map((t) => ({ seq: t.seq, epoch: t.epoch, payloadHex: Buffer.from(t.payload).toString('hex') })),
+      closures: q.allClosures.all(sessionId).map((c) => ({ epoch: c.epoch, ownerId: c.owner_id, lastSeq: c.last_seq })),
+    }
+  }
+
+  function create(body) {
+    const sessionId = requireString(body, 'sessionId')
+    const ownerId = requireString(body, 'ownerId')
+    const players = body.players === undefined ? 1 : requireInt(body, 'players', 1, MAX_PLAYERS)
+    const existing = q.getSession.get(sessionId)
+    if (existing) {
+      if (existing.owner_id !== ownerId || existing.players !== players) return [409, { error: 'conflict' }]
+      return [200, snapshot(sessionId)]
+    }
+    tx(() => q.insertSession.run(sessionId, ownerId, players, Date.now()))
+    return [200, snapshot(sessionId)]
+  }
+
+  function fence(body) {
+    const sessionId = requireString(body, 'sessionId')
+    const newOwnerId = requireString(body, 'newOwnerId')
+    const proposedEpoch = requireInt(body, 'proposedEpoch', 1, Number.MAX_SAFE_INTEGER)
+    const current = q.getSession.get(sessionId)
+    if (!current) return [404, { error: 'unknown_session' }]
+    if (proposedEpoch <= current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
+    tx(() => {
+      const last = q.lastSeq.get(sessionId).last
+      q.insertClosure.run(sessionId, current.epoch, current.owner_id, last)
+      q.setEpochOwner.run(proposedEpoch, newOwnerId, sessionId)
+    })
+    return [200, snapshot(sessionId)]
+  }
+
+  function commit(body) {
+    const sessionId = requireString(body, 'sessionId')
+    const epoch = requireInt(body, 'epoch', 1, Number.MAX_SAFE_INTEGER)
+    const seq = requireInt(body, 'seq', 1, MAX_SEQ)
+    if (typeof body.payloadHex !== 'string' || body.payloadHex.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(body.payloadHex)) {
+      throw new HttpError(400, { error: 'bad_request', field: 'payloadHex' })
+    }
+    const payload = Buffer.from(body.payloadHex, 'hex')
+    let decoded
+    try {
+      decoded = decodeTicPayload(payload)
+    } catch {
+      throw new HttpError(400, { error: 'bad_payload' })
+    }
+    if (decoded.seq !== seq) throw new HttpError(400, { error: 'payload_seq_mismatch' })
+
+    const current = q.getSession.get(sessionId)
+    if (!current) return [404, { error: 'unknown_session' }]
+    if (epoch !== current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
+    const last = q.lastSeq.get(sessionId).last
+    if (seq <= last) {
+      const existing = q.getTic.get(sessionId, seq)
+      if (existing && Buffer.from(existing.payload).equals(payload)) return [200, { ok: true, lastSeq: last }]
+      return [409, { error: 'conflict', lastSeq: last }]
+    }
+    if (seq !== last + 1) return [409, { error: 'gap', lastSeq: last }]
+    tx(() => q.insertTic.run(sessionId, seq, epoch, payload))
+    return [200, { ok: true, lastSeq: seq }]
+  }
+
+  function authorized(header) {
+    if (token === null) return true
+    if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false
+    const got = Buffer.from(header.slice(7), 'utf8')
+    const want = Buffer.from(token, 'utf8')
+    return got.length === want.length && timingSafeEqual(got, want)
+  }
+
+  function route(method, pathname, body) {
+    if (method === 'GET' && pathname === '/health') return [200, { ok: true, voterId }]
+    if (method === 'POST' && pathname === '/sessions/create') return create(body)
+    if (method === 'POST' && pathname === '/sessions/fence') return fence(body)
+    if (method === 'POST' && pathname === '/sessions/commit') return commit(body)
+    if (method === 'GET' && pathname.startsWith('/sessions/')) {
+      let id
+      try { id = decodeURIComponent(pathname.slice('/sessions/'.length)) } catch { return [400, { error: 'bad_request' }] }
+      const snap = snapshot(id)
+      return snap ? [200, snap] : [404, { error: 'unknown_session' }]
+    }
+    return [404, { error: 'not_found' }]
+  }
+
+  const server = createServer((req, res) => {
+    const reply = (status, obj) => {
+      const out = Buffer.from(JSON.stringify(obj))
+      res.writeHead(status, { 'content-type': 'application/json', 'content-length': out.length })
+      res.end(out)
+    }
+    readBody(req).then((raw) => {
+      if (!authorized(req.headers.authorization)) return reply(401, { error: 'unauthorized' })
+      const url = new URL(req.url, 'http://127.0.0.1')
+      let body = {}
+      if (raw.length > 0) {
+        try { body = JSON.parse(raw.toString('utf8')) } catch { return reply(400, { error: 'bad_json' }) }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'bad_json' })
+      }
+      const [status, out] = route(req.method, url.pathname, body)
+      reply(status, out)
+    }, (err) => {
+      if (err instanceof HttpError) reply(err.status, err.body)
+      else reply(500, { error: 'internal' })
+    }).catch(() => {})
+  })
+  server.keepAliveTimeout = 5000
+
+  await new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen)
+    server.listen(port, host, () => {
+      server.off('error', rejectListen)
+      resolveListen()
+    })
+  })
+  const boundPort = server.address().port
+  const endpoint = `http://${host}:${boundPort}`
+  let closing = null
+  return {
+    voterId,
+    host,
+    port: boundPort,
+    endpoint,
+    close() {
+      closing ??= new Promise((resolveClose) => {
+        server.close(() => resolveClose())
+        server.closeAllConnections()
+      }).then(() => { db.close() })
+      return closing
+    },
+  }
+}
+
+// ---- Client ----------------------------------------------------------------
+
+export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 } = {}) {
+  if (!Array.isArray(endpoints) || endpoints.length < 1) throw new TypeError('endpoints must be a non-empty array')
+  for (const e of endpoints) new URL(e)
+  const quorum = Math.floor(endpoints.length / 2) + 1
+  const agent = new Agent({ keepAlive: true, maxSockets: 8 })
+  // Client-side log of tics it has seen committed, used to repair lagging voters.
+  const history = new Map()
+  let closed = false
+
+  function assertOpen() {
+    if (closed) throw new Error('quorum client is closed')
+  }
+
+  function once(endpoint, method, path, body) {
+    return new Promise((resolveCall, rejectCall) => {
+      const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
+      const headers = { connection: 'keep-alive', accept: 'application/json' }
+      if (payload) {
+        headers['content-type'] = 'application/json'
+        headers['content-length'] = payload.length
+      }
+      if (token !== null) headers.authorization = `Bearer ${token}`
+      let timer = null
+      const finish = (fn, value) => {
+        clearTimeout(timer)
+        fn(value)
+      }
+      const req = httpRequest(new URL(path, endpoint), { method, agent, headers }, (res) => {
+        const chunks = []
+        res.on('data', (chunk) => chunks.push(chunk))
+        res.on('error', (err) => finish(rejectCall, err))
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8')
+          let parsed = null
+          if (text) {
+            try { parsed = JSON.parse(text) } catch { return finish(rejectCall, new Error('malformed voter response')) }
+          }
+          finish(resolveCall, { status: res.statusCode, body: parsed })
+        })
+      })
+      timer = setTimeout(() => req.destroy(new Error(`voter request timed out after ${timeoutMs} ms`)), timeoutMs)
+      req.on('error', (err) => finish(rejectCall, err))
+      req.end(payload ?? undefined)
+    })
+  }
+
+  // Never rejects: a transport failure is reported as status 0. Only
+  // idempotent requests retry, so one stale keep-alive socket cannot look like
+  // a dead voter.
+  async function call(endpoint, method, path, body, { retry = true } = {}) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await once(endpoint, method, path, body)
+      } catch (error) {
+        if (!retry || attempt > 0) return { status: 0, body: null, error }
+      }
+    }
+  }
+
+  function remember(sessionId, seq, payload) {
+    let log = history.get(sessionId)
+    if (!log) history.set(sessionId, (log = new Map()))
+    log.set(seq, payload)
+  }
+
+  async function commitOn(endpoint, sessionId, epoch, seq, payloadHex) {
+    return call(endpoint, 'POST', '/sessions/commit', { sessionId, epoch, seq, payloadHex })
+  }
+
+  async function backfill(endpoint, sessionId, epoch, fromSeq, toSeq) {
+    const log = history.get(sessionId)
+    if (!log) return false
+    for (let seq = fromSeq; seq <= toSeq; seq++) {
+      const payload = log.get(seq)
+      if (!payload) return false
+      const r = await commitOn(endpoint, sessionId, epoch, seq, payload.toString('hex'))
+      if (r.status !== 200) return false
+    }
+    return true
+  }
+
+  async function commitVoter(endpoint, sessionId, epoch, seq, payloadHex) {
+    let r = await commitOn(endpoint, sessionId, epoch, seq, payloadHex)
+    if (r.status === 409 && r.body?.error === 'gap' && Number.isInteger(r.body.lastSeq)) {
+      if (await backfill(endpoint, sessionId, epoch, r.body.lastSeq + 1, seq - 1)) {
+        r = await commitOn(endpoint, sessionId, epoch, seq, payloadHex)
+      }
+    }
+    if (r.status === 200) return { kind: 'ok' }
+    if (r.status === 409 && r.body?.error === 'stale_epoch') return { kind: 'stale', currentEpoch: r.body.currentEpoch }
+    return { kind: 'fail' }
+  }
+
+  return {
+    quorum,
+    endpoints: [...endpoints],
+
+    async createSession(sessionId, ownerId, { players = 1 } = {}) {
+      assertOpen()
+      const rs = await Promise.all(endpoints.map((ep) => call(ep, 'POST', '/sessions/create', { sessionId, ownerId, players })))
+      const oks = rs.filter((r) => r.status === 200)
+      if (oks.length >= quorum) {
+        if (!history.has(sessionId)) history.set(sessionId, new Map())
+        return oks[0].body.session
+      }
+      if (rs.filter((r) => r.status === 409).length >= quorum) {
+        throw new Error(`session ${sessionId} already exists with a different owner or player count`)
+      }
+      throw new QuorumUnavailableError(`create: ${oks.length} of ${quorum} voters accepted`, { needed: quorum, reachable: oks.length })
+    },
+
+    // Parallel majority-first fan-out. Resolves once `quorum` voters accept.
+    // A stale_epoch response before that point rejects with StaleEpochError.
+    // Stragglers finish in the background; their results are discarded.
+    commitTic(sessionId, epoch, seq, payloadBuf) {
+      assertOpen()
+      const payload = Buffer.from(payloadBuf)
+      const payloadHex = payload.toString('hex')
+      return new Promise((resolveCommit, rejectCommit) => {
+        let ok = 0
+        let failed = 0
+        let settled = false
+        for (const ep of endpoints) {
+          commitVoter(ep, sessionId, epoch, seq, payloadHex).then((result) => {
+            if (settled) return
+            if (result.kind === 'ok') {
+              if (++ok >= quorum) {
+                settled = true
+                remember(sessionId, seq, payload)
+                resolveCommit({ sessionId, epoch, seq, acks: ok })
+              }
+            } else if (result.kind === 'stale') {
+              settled = true
+              rejectCommit(new StaleEpochError(`epoch ${epoch} is fenced (current ${result.currentEpoch})`, {
+                sessionId, epoch, currentEpoch: result.currentEpoch,
+              }))
+            } else if (++failed > endpoints.length - quorum) {
+              settled = true
+              rejectCommit(new QuorumUnavailableError(`commit ${seq}: fewer than ${quorum} voters accepted`, {
+                needed: quorum, reachable: ok,
+              }))
+            }
+          })
+        }
+      })
+    },
+
+    async read(sessionId) {
+      assertOpen()
+      const rs = await Promise.all(endpoints.map((ep) => call(ep, 'GET', `/sessions/${encodeURIComponent(sessionId)}`)))
+      const oks = rs.filter((r) => r.status === 200).map((r) => r.body)
+      if (oks.length < quorum) throw new QuorumUnavailableError(`read: ${oks.length} of ${quorum} voters answered`, { needed: quorum, reachable: oks.length })
+      // Any read quorum intersects every commit quorum, so the longest log holds all committed tics.
+      return oks.reduce((best, snap) => (snap.tics.length > best.tics.length ? snap : best))
+    },
+
+    // Takeover: read a quorum, fence a quorum at max+1, verify the union of
+    // fenced logs is contiguous with identical payloads, then repair lagging
+    // fenced voters at the new epoch.
+    async acquireOrFence(sessionId, newOwnerId) {
+      assertOpen()
+      const sid = encodeURIComponent(sessionId)
+      const reads = await Promise.all(endpoints.map((ep) => call(ep, 'GET', `/sessions/${sid}`)))
+      const seen = reads.filter((r) => r.status === 200)
+      if (seen.length < quorum) throw new QuorumUnavailableError(`acquire: ${seen.length} of ${quorum} voters answered`, { needed: quorum, reachable: seen.length })
+      let proposedEpoch = Math.max(...seen.map((r) => r.body.session.epoch)) + 1
+
+      for (let attempt = 0; attempt < MAX_FENCE_ATTEMPTS; attempt++) {
+        const rs = await Promise.all(endpoints.map((ep) =>
+          call(ep, 'POST', '/sessions/fence', { sessionId, newOwnerId, proposedEpoch }, { retry: false })))
+        const fenced = rs.flatMap((r, i) => (r.status === 200 ? [{ endpoint: endpoints[i], body: r.body }] : []))
+        if (fenced.length >= quorum) return finishTakeover(sessionId, newOwnerId, proposedEpoch, fenced)
+        const stale = rs.filter((r) => r.status === 409 && r.body?.error === 'stale_epoch')
+        if (stale.length === 0) {
+          throw new QuorumUnavailableError(`fence: ${fenced.length} of ${quorum} voters fenced`, { needed: quorum, reachable: fenced.length })
+        }
+        proposedEpoch = Math.max(...stale.map((r) => r.body.currentEpoch)) + 1
+      }
+      throw new QuorumUnavailableError('fence: contention, retry budget exhausted', { needed: quorum, reachable: 0 })
+    },
+
+    close() {
+      if (closed) return
+      closed = true
+      agent.destroy()
+    },
+  }
+
+  async function finishTakeover(sessionId, newOwnerId, proposedEpoch, fenced) {
+    const union = new Map()
+    const closures = new Map()
+    for (const { body } of fenced) {
+      for (const t of body.tics) {
+        const prior = union.get(t.seq)
+        if (prior && prior.payloadHex !== t.payloadHex) throw new Error(`divergent committed payload at seq ${t.seq}`)
+        if (!prior || t.epoch > prior.epoch) union.set(t.seq, t)
+      }
+      for (const c of body.closures) closures.set(c.epoch, c)
+    }
+    const seqs = [...union.keys()].sort((a, b) => a - b)
+    seqs.forEach((seq, i) => {
+      if (seq !== i + 1) throw new Error(`non-contiguous log after fence: expected seq ${i + 1}, found ${seq}`)
+    })
+    const lastSeq = seqs.length
+    await Promise.all(fenced.map(async ({ endpoint, body }) => {
+      const have = body.tics.length === 0 ? 0 : body.tics[body.tics.length - 1].seq
+      for (let seq = have + 1; seq <= lastSeq; seq++) {
+        const r = await commitOn(endpoint, sessionId, proposedEpoch, seq, union.get(seq).payloadHex)
+        if (r.status !== 200) break
+      }
+    }))
+    const tics = seqs.map((seq) => {
+      const t = union.get(seq)
+      return { seq, epoch: t.epoch, payload: Buffer.from(t.payloadHex, 'hex') }
+    })
+    history.set(sessionId, new Map(tics.map((t) => [t.seq, t.payload])))
+    const session = { ...fenced[0].body.session, epoch: proposedEpoch, ownerId: newOwnerId }
+    return {
+      session,
+      epoch: proposedEpoch,
+      tics,
+      closures: [...closures.values()].sort((a, b) => a.epoch - b.epoch),
+    }
+  }
+}
+
+// ---- CLI: standalone voter -------------------------------------------------
+
+function parseArgs(argv) {
+  const opts = { port: 0, db: null, voterId: null, token: null }
+  for (let i = 0; i < argv.length; i += 2) {
+    const flag = argv[i]
+    const value = argv[i + 1]
+    if (value === undefined) throw new Error(`${flag} needs a value`)
+    if (flag === '--port') {
+      if (!/^\d+$/.test(value) || Number(value) > 65535) throw new Error('--port needs 0..65535')
+      opts.port = Number(value)
+    } else if (flag === '--db') opts.db = value
+    else if (flag === '--voter-id') opts.voterId = value
+    else if (flag === '--token') opts.token = value
+    else throw new Error(`unexpected argument: ${flag}`)
+  }
+  if (!opts.db || !opts.voterId) throw new Error('--db and --voter-id are required')
+  return opts
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const opts = parseArgs(process.argv.slice(2))
+    const voter = await startQuorumVoter({
+      host: '127.0.0.1', port: opts.port, dbPath: opts.db, voterId: opts.voterId, token: opts.token,
+    })
+    process.stdout.write(`${JSON.stringify({ ready: true, voterId: voter.voterId, endpoint: voter.endpoint })}\n`)
+    let stopping = false
+    const stop = (signal) => {
+      if (stopping) return
+      stopping = true
+      voter.close().then(() => process.exit(0), () => process.exit(1))
+      void signal
+    }
+    process.on('SIGTERM', () => stop('SIGTERM'))
+    process.on('SIGINT', () => stop('SIGINT'))
+  } catch (err) {
+    console.error(err.message)
+    process.exit(1)
+  }
+}

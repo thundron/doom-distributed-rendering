@@ -1,0 +1,2 @@
+# The unified diff preserves whitespace from the pinned upstream source.
+doomgeneric.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

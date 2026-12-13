@@ -1,0 +1,445 @@
+diff --git a/doomgeneric/d_loop.c b/doomgeneric/d_loop.c
+--- a/doomgeneric/d_loop.c
++++ b/doomgeneric/d_loop.c
+@@ -437,8 +437,15 @@ void D_StartNetGame(net_gamesettings_t *settings,
+     //    printf("Syncing netgames like Vanilla Doom.\n");
+     //}
+ #else
++#ifdef DOOM_WORKER
++    extern int worker_console_player;
++    extern int worker_num_players;
++    settings->consoleplayer = worker_console_player;
++    settings->num_players = worker_num_players;
++#else
+     settings->consoleplayer = 0;
+ 	settings->num_players = 1;
++#endif
+ 	settings->player_classes[0] = player_class;
+ 	settings->new_sync = 0;
+ 	settings->extratics = 1;
+diff --git a/doomgeneric/d_main.c b/doomgeneric/d_main.c
+index 9012e5f..8744f2b 100644
+--- a/doomgeneric/d_main.c
++++ b/doomgeneric/d_main.c
+@@ -174,11 +174,13 @@ void D_Display (void)
+     static  boolean		fullscreen = false;
+     static  gamestate_t		oldgamestate = -1;
+     static  int			borderdrawcount;
++#ifndef DOOM_WORKER
+     int				nowtime;
+     int				tics;
+     int				wipestart;
+-    int				y;
+     boolean			done;
++#endif
++    int				y;
+     boolean			wipe;
+     boolean			redrawsbar;
+ 
+@@ -195,14 +197,12 @@ void D_Display (void)
+ 		borderdrawcount = 3;
+     }
+ 
++    wipe = gamestate != wipegamestate;
++#ifndef DOOM_WORKER
+     // save the current screen if about to wipe
+-    if (gamestate != wipegamestate)
+-		{
+-		wipe = true;
+-		wipe_StartScreen(0, 0, SCREENWIDTH, SCREENHEIGHT);
+-    }
+-    else
+-    	wipe = false;
++    if (wipe)
++        wipe_StartScreen(0, 0, SCREENWIDTH, SCREENHEIGHT);
++#endif
+ 
+     if (gamestate == GS_LEVEL && gametic)
+     	HU_Erase();
+@@ -298,6 +298,10 @@ void D_Display (void)
+     NetUpdate ();         // send out any new accumulation
+ 
+ 
++#ifdef DOOM_WORKER
++    // No clock-driven melt (or extra intermediate frames) on the wire.
++    I_FinishUpdate ();
++#else
+     // normal update
+     if (!wipe)
+     {
+@@ -326,6 +330,7 @@ void D_Display (void)
+ 	M_Drawer ();                            // menu is drawn even on top of wipes
+ 	I_FinishUpdate ();                      // page flip or blit buffer
+     } while (!done);
++#endif
+ }
+ 
+ //
+@@ -423,6 +428,16 @@ void doomgeneric_Tick()
+ //
+ void D_DoomLoop (void)
+ {
++#ifdef DOOM_WORKER
++    // Initialization only. The caller advances exactly one tic per command.
++    main_loop_started = true;
++    singletics = true; // NetUpdate() must not generate tics during rendering.
++    I_InitGraphics();
++    V_RestoreBuffer();
++    R_ExecuteSetViewSize();
++    if (viewwidth != SCREENWIDTH || viewwindowx != 0 || detailshift)
++        I_Error("Worker requires a full-width, high-detail view");
++#else
+     if (bfgedition &&
+         (demorecording || (gameaction == ga_playdemo) || netgame))
+     {
+@@ -456,6 +471,7 @@ void D_DoomLoop (void)
+     }
+ 
+     doomgeneric_Tick();
++#endif
+ }
+ 
+ 
+@@ -1296,6 +1312,7 @@ void D_DoomMain (void)
+     if (devparm)
+ 	DEH_printf(D_DEVSTR);
+     
++#ifndef DOOM_WORKER
+     // find which dir to use for config files
+ 
+ #ifdef _WIN32
+@@ -1321,6 +1338,7 @@ void D_DoomMain (void)
+ 
+         M_SetConfigDir(NULL);
+     }
++#endif
+ 
+     //!
+     // @arg <x>
+@@ -1353,6 +1371,7 @@ void D_DoomMain (void)
+     DEH_printf("V_Init: allocate screens.\n");
+     V_Init ();
+ 
++#ifndef DOOM_WORKER
+     // Load configuration files before initialising other subsystems.
+     DEH_printf("M_LoadDefaults: Load system defaults.\n");
+     M_SetConfigFilenames("default.cfg", PROGRAM_PREFIX "doom.cfg");
+@@ -1361,6 +1380,7 @@ void D_DoomMain (void)
+ 
+     // Save configuration at exit.
+     I_AtExit(M_SaveDefaults, false);
++#endif
+ 
+     // Find main IWAD file and load it.
+     iwadfile = D_FindIWAD(IWAD_MASK_DOOM, &gamemission);
+@@ -1546,6 +1566,7 @@ void D_DoomMain (void)
+     // we've finished loading Dehacked patches.
+     D_SetGameDescription();
+ 
++#ifndef DOOM_WORKER
+ #ifdef _WIN32
+     // In -cdrom mode, we write savegames to c:\doomdata as well as configs.
+     if (M_ParmExists("-cdrom"))
+@@ -1557,6 +1578,7 @@ void D_DoomMain (void)
+     {
+         savegamedir = M_GetSaveGameDir(D_SaveGameIWADName(gamemission));
+     }
++#endif
+ 
+     // Check for -file in shareware
+     if (modifiedgame)
+diff --git a/doomgeneric/p_maputl.c b/doomgeneric/p_maputl.c
+index 916f2b6..bf9ea48 100644
+--- a/doomgeneric/p_maputl.c
++++ b/doomgeneric/p_maputl.c
+@@ -543,7 +543,12 @@ divline_t 	trace;
+ boolean 	earlyout;
+ int		ptflags;
+ 
++#ifdef DOOM_WORKER
++// Do not inject host pointer values into synchronized game state.
++#define InterceptsOverrun(num_intercepts, intercept) ((void)0)
++#else
+ static void InterceptsOverrun(int num_intercepts, intercept_t *intercept);
++#endif
+ 
+ //
+ // PIT_AddLineIntercepts.
+@@ -728,6 +733,7 @@ P_TraverseIntercepts
+     return true;		// everything was traversed
+ }
+ 
++#ifndef DOOM_WORKER
+ extern fixed_t bulletslope;
+ 
+ // Intercepts Overrun emulation, from PrBoom-plus.
+@@ -848,6 +854,7 @@ static void InterceptsOverrun(int num_intercepts, intercept_t *intercept)
+     InterceptsMemoryOverrun(location + 4, intercept->isaline);
+     InterceptsMemoryOverrun(location + 8, (int) intercept->d.thing);
+ }
++#endif
+ 
+ 
+ //
+diff --git a/doomgeneric/r_draw.c b/doomgeneric/r_draw.c
+--- a/doomgeneric/r_draw.c
++++ b/doomgeneric/r_draw.c
+@@ -63,6 +63,28 @@
+ byte*		ylookup[MAXHEIGHT]; 
+ int		columnofs[MAXWIDTH]; 
+ 
++// Clip raster work, not projection/BSP/visibility. In the worker the
++// high-detail view spans the full width, so screen and view x agree.
++static int raster_first = 0;
++static int raster_end = SCREENWIDTH;
++
++void R_SetRasterColumns(int first, int end)
++{
++    raster_first = first;
++    raster_end = end;
++}
++
++// Sampling stride for scaled output: rasterize only columns x % sx == 0
++// and rows y % sy == 0. Full resolution is (1, 1).
++static int raster_sx = 1;
++static int raster_sy = 1;
++
++void R_SetRasterScale(int sx, int sy)
++{
++    raster_sx = sx;
++    raster_sy = sy;
++}
++
+ // Color tables for different players,
+ //  translate a limited part to another
+ //  (color ramps used for  suit colors).
+@@ -102,15 +124,17 @@
+ void R_DrawColumn (void) 
+ { 
+     int			count; 
++    int			first_y;
+     byte*		dest; 
+     fixed_t		frac;
+     fixed_t		fracstep;	 
+  
+     count = dc_yh - dc_yl; 
+ 
+-    // Zero length, column does not exceed a pixel.
+-    if (count < 0) 
+-	return; 
++    // A one-pixel column has count == 0.
++    if (count < 0 || dc_x < raster_first || dc_x >= raster_end
++        || (dc_x % raster_sx) != 0)
++	return;
+ 				 
+ #ifdef RANGECHECK 
+     if ((unsigned)dc_x >= SCREENWIDTH
+@@ -122,24 +146,30 @@
+     // Framebuffer destination address.
+     // Use ylookup LUT to avoid multiply with ScreenWidth.
+     // Use columnofs LUT for subwindows? 
+-    dest = ylookup[dc_yl] + columnofs[dc_x];  
++    // First sampled row: the next multiple of raster_sy at or below dc_yl.
++    first_y = dc_yl + ((raster_sy - (dc_yl % raster_sy)) % raster_sy);
++    if (first_y > dc_yh)
++	return;
++
++    dest = ylookup[first_y] + columnofs[dc_x];  
+ 
+     // Determine scaling,
+     //  which is the only mapping to be done.
+     fracstep = dc_iscale; 
+-    frac = dc_texturemid + (dc_yl-centery)*fracstep; 
++    frac = dc_texturemid + (first_y-centery)*fracstep; 
+ 
+     // Inner loop that does the actual texture mapping,
+     //  e.g. a DDA-lile scaling.
+     // This is as fast as it gets.
++    count = (dc_yh - first_y) / raster_sy;
+     do 
+     {
+ 	// Re-map color indices from wall texture column
+ 	//  using a lighting/special effects LUT.
+ 	*dest = dc_colormap[dc_source[(frac>>FRACBITS)&127]];
+ 	
+-	dest += SCREENWIDTH; 
+-	frac += fracstep;
++	dest += SCREENWIDTH * raster_sy; 
++	frac += fracstep * raster_sy;
+ 	
+     } while (count--); 
+ } 
+@@ -309,16 +339,36 @@
+ 		 dc_yl, dc_yh, dc_x);
+     }
+ #endif
+-    
+-    dest = ylookup[dc_yl] + columnofs[dc_x];
+ 
++    // Fuzz samples only vertical neighbors (offsets +/-SCREENWIDTH).
++    // The phase is a per-column function of the full-resolution row count:
++    // a skipped column advances it exactly as a drawn one would, so tiles
++    // and full agree at every scale.
++    int base = fuzzpos;
++    int total = count;
++    int first_y;
++    if (dc_x < raster_first || dc_x >= raster_end || (dc_x % raster_sx) != 0)
++    {
++        fuzzpos = (fuzzpos + count + 1) % FUZZTABLE;
++        return;
++    }
++    first_y = dc_yl + ((raster_sy - (dc_yl % raster_sy)) % raster_sy);
++    if (first_y > dc_yh)
++    {
++        fuzzpos = (fuzzpos + count + 1) % FUZZTABLE;
++        return;
++    }
++    dest = ylookup[first_y] + columnofs[dc_x];
++
+     // Looks familiar.
+     fracstep = dc_iscale; 
+-    frac = dc_texturemid + (dc_yl-centery)*fracstep; 
++    frac = dc_texturemid + (first_y-centery)*fracstep; 
+ 
+     // Looks like an attempt at dithering,
+     //  using the colormap #6 (of 0-31, a bit
+     //  brighter than average).
++    fuzzpos = (base + (first_y - dc_yl)) % FUZZTABLE;
++    count = (dc_yh - first_y) / raster_sy;
+     do 
+     {
+ 	// Lookup framebuffer, and retrieve
+@@ -327,14 +377,16 @@
+ 	// Add index from colormap to index.
+ 	*dest = colormaps[6*256+dest[fuzzoffset[fuzzpos]]]; 
+ 
+-	// Clamp table lookup index.
+-	if (++fuzzpos == FUZZTABLE) 
+-	    fuzzpos = 0;
++	// Advance by the rows actually drawn.
++	fuzzpos = (fuzzpos + raster_sy) % FUZZTABLE;
+ 	
+-	dest += SCREENWIDTH;
++	dest += SCREENWIDTH * raster_sy;
+ 
+-	frac += fracstep; 
++	frac += fracstep * raster_sy; 
+     } while (count--); 
++
++    // Leave the shared phase where a full-resolution column would have.
++    fuzzpos = (base + total + 1) % FUZZTABLE;
+ } 
+ 
+ // low detail mode version
+@@ -429,8 +481,9 @@
+     fixed_t		fracstep;	 
+  
+     count = dc_yh - dc_yl; 
+-    if (count < 0) 
+-	return; 
++    if (count < 0 || dc_x < raster_first || dc_x >= raster_end
++        || (dc_x % raster_sx) != 0)
++	return;
+ 				 
+ #ifdef RANGECHECK 
+     if ((unsigned)dc_x >= SCREENWIDTH
+@@ -444,11 +497,16 @@
+ #endif 
+ 
+ 
+-    dest = ylookup[dc_yl] + columnofs[dc_x]; 
++    int first_y = dc_yl + ((raster_sy - (dc_yl % raster_sy)) % raster_sy);
++    if (first_y > dc_yh)
++	return;
+ 
++    dest = ylookup[first_y] + columnofs[dc_x]; 
++
+     // Looks familiar.
+     fracstep = dc_iscale; 
+-    frac = dc_texturemid + (dc_yl-centery)*fracstep; 
++    frac = dc_texturemid + (first_y-centery)*fracstep; 
++    count = (dc_yh - first_y) / raster_sy;
+ 
+     // Here we do an additional index re-mapping.
+     do 
+@@ -459,9 +517,9 @@
+ 	// Thus the "green" ramp of the player 0 sprite
+ 	//  is mapped to gray, red, black/indigo. 
+ 	*dest = dc_colormap[dc_translation[dc_source[frac>>FRACBITS]]];
+-	dest += SCREENWIDTH;
++	dest += SCREENWIDTH * raster_sy;
+ 	
+-	frac += fracstep; 
++	frac += fracstep * raster_sy; 
+     } while (count--); 
+ } 
+ 
+@@ -593,6 +651,7 @@
+     byte *dest;
+     int count;
+     int spot;
++    int x1, x2;
+     unsigned int xtemp, ytemp;
+ 
+ #ifdef RANGECHECK
+@@ -612,15 +671,25 @@
+     // each 16-bit part, the top 6 bits are the integer part and the
+     // bottom 10 bits are the fractional part of the pixel position.
+ 
+-    position = ((ds_xfrac << 10) & 0xffff0000)
++    if ((ds_y % raster_sy) != 0)
++        return;
++
++    x1 = ds_x1 > raster_first ? ds_x1 : raster_first;
++    x2 = ds_x2 < raster_end - 1 ? ds_x2 : raster_end - 1;
++    // Sample only columns that are multiples of raster_sx.
++    x1 += (raster_sx - (x1 % raster_sx)) % raster_sx;
++    if (x2 < x1)
++        return;
++
++    position = (((unsigned)ds_xfrac << 10) & 0xffff0000)
+              | ((ds_yfrac >> 6)  & 0x0000ffff);
+-    step = ((ds_xstep << 10) & 0xffff0000)
++    step = (((unsigned)ds_xstep << 10) & 0xffff0000)
+          | ((ds_ystep >> 6)  & 0x0000ffff);
+ 
+-    dest = ylookup[ds_y] + columnofs[ds_x1];
+-
+-    // We do not check for zero spans here?
+-    count = ds_x2 - ds_x1;
++    // Advance the packed coordinate, preserving its inter-half carry.
++    position += (unsigned)(x1 - ds_x1) * step;
++    dest = ylookup[ds_y] + columnofs[x1];
++    count = (x2 - x1) / raster_sx;
+ 
+     do
+     {
+@@ -631,9 +700,10 @@
+ 
+ 	// Lookup pixel from flat texture tile,
+ 	//  re-index using light/colormap.
+-	*dest++ = ds_colormap[ds_source[spot]];
++	*dest = ds_colormap[ds_source[spot]];
++	dest += raster_sx;
+ 
+-        position += step;
++        position += step * raster_sx;
+ 
+     } while (count--);
+ }
+diff --git a/doomgeneric/r_draw.h b/doomgeneric/r_draw.h
+--- a/doomgeneric/r_draw.h
++++ b/doomgeneric/r_draw.h
+@@ -34,6 +34,12 @@
+ extern byte*		dc_source;		
+ 
+ 
++// Clip high-detail raster writes to a half-open range of view columns.
++void R_SetRasterColumns(int first, int end);
++
++// Rasterize only columns x % sx == 0 and rows y % sy == 0 (default 1, 1).
++void R_SetRasterScale(int sx, int sy);
++
+ // The span blitting interface.
+ // Hook in assembler or system specific BLT
+ //  here.

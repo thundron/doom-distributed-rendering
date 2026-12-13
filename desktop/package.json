@@ -1,0 +1,117 @@
+{
+  "name": "doom-swarm",
+  "productName": "DoomSwarm",
+  "desktopName": "DoomSwarm.desktop",
+  "version": "0.1.0",
+  "upgrade": "",
+  "description": "Pear-distributed Electron desktop client for Distributed Doom with LAN-to-HyperDHT P2P failover and WebGL2 GPU upscaling",
+  "author": "Lorenzo Alberto Maria Ambrosi <la@thundron.dev>",
+  "license": "GPL-2.0-or-later",
+  "type": "commonjs",
+  "main": "src/main/index.js",
+  "private": true,
+  "scripts": {
+    "sync:client": "node scripts/sync-client.js",
+    "build:engines": "node scripts/build-engines.js",
+    "build:engines:all": "node scripts/build-engines.js --all",
+    "icons": "node scripts/generate-icons.js",
+    "start": "npm run sync:client && electron .",
+    "test": "node --test test/*.test.js",
+    "smoke": "npm run sync:client && node scripts/smoke.js",
+    "package": "npm run sync:client && node scripts/package.js --dir",
+    "package:dmg": "npm run sync:client && node scripts/build-engines.js && node scripts/package.js --mac dmg --arm64 --x64",
+    "pear:build": "node scripts/pear-build.js",
+    "pear:build:all": "node scripts/pear-build.js --docker-linux",
+    "pear:stage": "node scripts/pear-stage.js",
+    "pear:seed": "node scripts/pear-seed.js"
+  },
+  "dependencies": {
+    "bare-path": "^3.1.2",
+    "bare-storage": "^1.1.1",
+    "corestore": "^7.15.0",
+    "framed-stream": "^1.0.1",
+    "graceful-goodbye": "^1.3.3",
+    "hyperdht": "^6.35.0",
+    "hyperswarm": "^4.17.2",
+    "pear-runtime": "^1.4.0",
+    "which-runtime": "^1.4.0"
+  },
+  "devDependencies": {
+    "@electron/fuses": "2.1.3",
+    "electron": "45.2.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "dev.doomswarm.client",
+    "productName": "DoomSwarm",
+    "publish": null,
+    "asar": false,
+    "npmRebuild": false,
+    "afterPack": "scripts/after-pack.js",
+    "toolsets": {
+      "appimage": "1.0.3"
+    },
+    "protocols": [
+      {
+        "name": "DoomSwarm",
+        "schemes": [
+          "doomswarm"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "out"
+    },
+    "extraResources": [
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      },
+      {
+        "from": "build/engines",
+        "to": "engines"
+      }
+    ],
+    "files": [
+      "src/main/**/*",
+      "src/preload/**/*",
+      "src/renderer/**/*",
+      "src/workers/**/*",
+      "package.json"
+    ],
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "mac": {
+      "category": "public.app-category.games",
+      "identity": null,
+      "gatekeeperAssess": false,
+      "icon": "build/icon.icns",
+      "target": [
+        "dmg"
+      ]
+    },
+    "dmg": {
+      "sign": false,
+      "title": "${productName} ${version}",
+      "contents": [
+        {
+          "x": 130,
+          "y": 220
+        },
+        {
+          "x": 410,
+          "y": 220,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "linux": {
+      "executableName": "DoomSwarm",
+      "icon": "build/icon.png",
+      "category": "Game",
+      "target": [
+        "AppImage"
+      ]
+    }
+  }
+}

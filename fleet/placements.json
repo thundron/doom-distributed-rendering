@@ -1,0 +1,64 @@
+{
+  "local": {
+    "label": "Local (this machine only)",
+    "kind": "local",
+    "eachWayMs": null,
+    "sameBuilding": null,
+    "strategies": ["full"],
+    "physical": "single process on this machine; no network link, no peers",
+    "links": "none",
+    "realValidation": "not applicable: local is not a distributed placement and is never tagged real"
+  },
+  "container": {
+    "label": "Container (simulated, 0 ms added each way)",
+    "kind": "simulated",
+    "eachWayMs": 0,
+    "sameBuilding": false,
+    "strategies": ["full", "split", "tiles", "race-full", "race-tiles", "adaptive"],
+    "physical": "separate Docker containers on one host; simulated, not separate physical computers",
+    "links": "symmetric tc delay of 0 ms per driver<->worker link in both directions",
+    "realValidation": "operator responsibility: run the same role on separate reachable machines and measure; simulated rows are never physical evidence"
+  },
+  "building": {
+    "label": "Same building (simulated, 1 ms added each way)",
+    "kind": "simulated",
+    "eachWayMs": 1,
+    "sameBuilding": true,
+    "strategies": ["full", "split", "tiles", "race-full", "race-tiles", "adaptive"],
+    "physical": "simulated same-building: containers on one host with 1 ms tc delay; NOT separate physical computers",
+    "links": "symmetric tc delay of 1 ms per driver<->worker link in both directions",
+    "realValidation": "operator responsibility: a real same-building run needs one driver plus separate physical machines on the same LAN; simulated rows are never physical evidence"
+  },
+  "region": {
+    "label": "Region (simulated, 8 ms added each way)",
+    "kind": "simulated",
+    "eachWayMs": 8,
+    "sameBuilding": false,
+    "strategies": ["full", "split", "tiles", "race-full", "race-tiles", "adaptive"],
+    "physical": "simulated regional distance: containers on one host with 8 ms tc delay; NOT separate physical computers",
+    "links": "symmetric tc delay of 8 ms per driver<->worker link in both directions",
+    "realValidation": "operator responsibility: a real regional run needs separate reachable machines in one region; simulated rows are never physical evidence"
+  },
+  "remote-region": {
+    "label": "Remote region (simulated, 50 ms added each way)",
+    "kind": "simulated",
+    "eachWayMs": 50,
+    "sameBuilding": false,
+    "strategies": ["full", "split", "tiles", "race-full", "race-tiles", "adaptive"],
+    "physical": "simulated remote distance: containers on one host with 50 ms tc delay; NOT separate physical computers",
+    "links": "symmetric tc delay of 50 ms per driver<->worker link in both directions",
+    "realValidation": "operator responsibility: a real remote run needs separate reachable off-site machines; no custom relay server is provided; simulated rows are never physical evidence"
+  },
+  "mixed": {
+    "label": "Mixed (simulated, alternating 1 ms / 50 ms added each way)",
+    "kind": "simulated",
+    "eachWayMs": null,
+    "split": { "near": 1, "far": 50 },
+    "assignment": "parity: candidate j of slot s is near when (s + j) is even, otherwise far; every slot with 2+ candidates gets one near and one far; split slot 0 is near and the last slot is far",
+    "sameBuilding": false,
+    "strategies": ["full", "split", "tiles", "race-full", "race-tiles", "adaptive"],
+    "physical": "simulated mixed: containers on one host with alternating 1 ms and 50 ms tc delay; NOT separate physical computers",
+    "links": "symmetric tc delay per driver<->worker link, alternating near 1 ms / far 50 ms in both directions",
+    "realValidation": "operator responsibility: a real mixed run needs a near and a far set of reachable separate machines; simulated rows are never physical evidence"
+  }
+}

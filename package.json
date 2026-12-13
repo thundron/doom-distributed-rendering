@@ -1,0 +1,21 @@
+{
+  "name": "doom-distributed",
+  "version": "0.1.0",
+  "description": "Distributed Freedoom rendering engine and multi-user swarm over direct LAN TCP and HyperDHT",
+  "license": "GPL-2.0-or-later",
+  "author": "Lorenzo Alberto Maria Ambrosi <la@thundron.dev>",
+  "repository": "https://github.com/thundron/doom-distributed-rendering",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test",
+    "test:transport": "node --test transport/*.test.mjs"
+  },
+  "dependencies": {
+    "hyperdht": "6.35.0",
+    "ws": "8.23.2"
+  }
+}

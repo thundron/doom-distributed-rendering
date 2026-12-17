@@ -360,6 +360,103 @@ test('same-epoch payload divergence still fails stop before bumping voter epochs
   }
 })
 
+test('Raft Figure 8: adopted entry re-stamped at new epoch cannot be overwritten by later quorum', async () => {
+  const dir = await tempDir()
+  let v0 = await startLocalVoter(dir, 'fig8-0')
+  let v1 = await startLocalVoter(dir, 'fig8-1')
+  const v2 = await startLocalVoter(dir, 'fig8-2')
+  const port0 = Number(new URL(v0.endpoint).port)
+  const port1 = Number(new URL(v1.endpoint).port)
+  const endpoints = [v0.endpoint, v1.endpoint, v2.endpoint]
+  const ctl = createQuorumClient({ endpoints, timeoutMs: 2000 })
+  try {
+    // Case 1 (non-empty prefix [a]): g2 re-stamping [a] to epoch 2 supersedes
+    // g1's unacked epoch-1 X, so g3 and g4 both return [a] without replacement.
+    const sid = 'raft-fig8-nonempty'
+    const ticA = encodeTicPayload({ seq: 1, forward: 10, side: 0, turn: 0, buttons: 0 })
+    const ticX2 = encodeTicPayload({ seq: 2, forward: 25, side: 0, turn: 0, buttons: 1 })
+    const ticY2 = encodeTicPayload({ seq: 2, forward: -25, side: 0, turn: 0, buttons: 2 })
+    await ctl.createSession(sid, 'g1')
+    await ctl.commitTic(sid, 1, 1, ticA)
+    const rX = await fetch(`${endpoints[0]}/sessions/commit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid, epoch: 1, seq: 2, payloadHex: ticX2.toString('hex') }),
+    })
+    assert.equal(rX.status, 200)
+
+    await v0.close()
+    const ep2 = await ctl.acquireOrFence(sid, 'g2')
+    assert.equal(ep2.epoch, 2)
+    assert.equal(ep2.tics.length, 1)
+    const rY = await fetch(`${endpoints[1]}/sessions/commit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid, epoch: 2, seq: 2, payloadHex: ticY2.toString('hex') }),
+    })
+    assert.equal(rY.status, 200)
+
+    v0 = await startLocalVoter(dir, 'fig8-0', { port: port0 })
+    await v1.close()
+    const ep3 = await ctl.acquireOrFence(sid, 'g3')
+    assert.equal(ep3.epoch, 3)
+    assert.deepEqual(ep3.tics.map((t) => t.payload.toString('hex')), [ticA.toString('hex')])
+
+    v1 = await startLocalVoter(dir, 'fig8-1', { port: port1 })
+    await v0.close()
+    const ep4 = await ctl.acquireOrFence(sid, 'g4')
+    assert.equal(ep4.epoch, 4)
+    assert.deepEqual(ep4.tics.map((t) => t.payload.toString('hex')), [ticA.toString('hex')])
+
+    // Case 2 (empty-prefix adoption, exact Raft Figure 8): g3 genuinely adopts
+    // unacked epoch-1 X from v0 onto {v0, v2} and re-stamps BOTH to epoch 3,
+    // so g4 fencing {v1, v2} MUST preserve X and truncate v1's epoch-2 Y.
+    v0 = await startLocalVoter(dir, 'fig8-0', { port: port0 })
+    const sid2 = 'raft-fig8-adopt'
+    const ticX1 = encodeTicPayload({ seq: 1, forward: 25, side: 0, turn: 0, buttons: 1 })
+    const ticY1 = encodeTicPayload({ seq: 1, forward: -25, side: 0, turn: 0, buttons: 2 })
+    await ctl.createSession(sid2, 'g1')
+    const rX1 = await fetch(`${endpoints[0]}/sessions/commit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid2, epoch: 1, seq: 1, payloadHex: ticX1.toString('hex') }),
+    })
+    assert.equal(rX1.status, 200)
+
+    await v0.close()
+    const ep2b = await ctl.acquireOrFence(sid2, 'g2')
+    assert.equal(ep2b.epoch, 2)
+    assert.equal(ep2b.tics.length, 0)
+    const rY1 = await fetch(`${endpoints[1]}/sessions/commit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid2, epoch: 2, seq: 1, payloadHex: ticY1.toString('hex') }),
+    })
+    assert.equal(rY1.status, 200)
+
+    v0 = await startLocalVoter(dir, 'fig8-0', { port: port0 })
+    await v1.close()
+    const ep3b = await ctl.acquireOrFence(sid2, 'g3')
+    assert.equal(ep3b.epoch, 3)
+    assert.deepEqual(ep3b.tics.map((t) => t.payload.toString('hex')), [ticX1.toString('hex')])
+    assert.deepEqual(ep3b.tics.map((t) => t.epoch), [3])
+
+    v1 = await startLocalVoter(dir, 'fig8-1', { port: port1 })
+    await v0.close()
+    const ep4b = await ctl.acquireOrFence(sid2, 'g4')
+    assert.equal(ep4b.epoch, 4)
+    assert.deepEqual(ep4b.tics.map((t) => t.payload.toString('hex')), [ticX1.toString('hex')])
+    assert.deepEqual(ep4b.tics.map((t) => t.epoch), [4])
+
+    const v1Snap = await httpGetJson(`${endpoints[1]}/sessions/${sid2}`)
+    assert.equal(v1Snap.status, 200)
+    assert.deepEqual(v1Snap.body.tics.map((t) => t.payloadHex), [ticX1.toString('hex')])
+    assert.deepEqual(v1Snap.body.tics.map((t) => t.epoch), [4])
+  } finally {
+    ctl.close()
+  }
+})
+
 // ---- d) Live SIGKILL failover --------------------------------------------
 
 test('SIGKILL of controller, its worker and voter 0 loses no tics and keeps 120/120 frame hashes', { timeout: 240000 }, async () => {

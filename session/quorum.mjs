@@ -14,7 +14,7 @@ import { MAX_PLAYERS, MAX_SEQ, validateCommand, validateMultiCommand } from '../
 const SINGLE_BYTES = 9
 const MULTI_HEADER_BYTES = 6
 const MULTI_CMD_BYTES = 5
-const MAX_BODY_BYTES = 1 << 20
+const MAX_BODY_BYTES = 4 << 20
 const MAX_FENCE_ATTEMPTS = 5
 const MAX_ID_CHARS = 256
 
@@ -283,6 +283,40 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
     return [200, { ok: true, keepSeq }]
   }
 
+  function sync(body) {
+    const sessionId = requireString(body, 'sessionId')
+    const epoch = requireInt(body, 'epoch', 1, Number.MAX_SAFE_INTEGER)
+    if (!Array.isArray(body.tics)) throw new HttpError(400, { error: 'bad_request', field: 'tics' })
+    const parsed = []
+    for (let i = 0; i < body.tics.length; i++) {
+      const item = body.tics[i]
+      if (!item || typeof item !== 'object') throw new HttpError(400, { error: 'bad_request', field: 'tics' })
+      const seq = requireInt(item, 'seq', 1, MAX_SEQ)
+      if (seq !== i + 1) throw new HttpError(400, { error: 'bad_request', field: 'seq' })
+      if (typeof item.payloadHex !== 'string' || item.payloadHex.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(item.payloadHex)) {
+        throw new HttpError(400, { error: 'bad_request', field: 'payloadHex' })
+      }
+      const payload = Buffer.from(item.payloadHex, 'hex')
+      let decoded
+      try {
+        decoded = decodeTicPayload(payload)
+      } catch {
+        throw new HttpError(400, { error: 'bad_payload' })
+      }
+      if (decoded.seq !== seq) throw new HttpError(400, { error: 'payload_seq_mismatch' })
+      parsed.push({ seq, payload })
+    }
+    const current = q.getSession.get(sessionId)
+    if (!current) return [404, { error: 'unknown_session' }]
+    if (epoch < current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
+    if (epoch > current.epoch) return [409, { error: 'lagging_epoch', currentEpoch: current.epoch }]
+    tx(() => {
+      q.truncateTics.run(sessionId, 0)
+      for (const { seq, payload } of parsed) q.insertTic.run(sessionId, seq, current.epoch, payload)
+    })
+    return [200, { ok: true, epoch: current.epoch, lastSeq: parsed.length }]
+  }
+
   function authorized(header) {
     if (token === null) return true
     if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false
@@ -297,6 +331,7 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
     if (method === 'POST' && pathname === '/sessions/fence') return fence(body)
     if (method === 'POST' && pathname === '/sessions/commit') return commit(body)
     if (method === 'POST' && pathname === '/sessions/truncate') return truncate(body)
+    if (method === 'POST' && pathname === '/sessions/sync') return sync(body)
     if (method === 'GET' && pathname.startsWith('/sessions/')) {
       let id
       try { id = decodeURIComponent(pathname.slice('/sessions/'.length)) } catch { return [400, { error: 'bad_request' }] }
@@ -425,8 +460,8 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
     return call(endpoint, 'POST', '/sessions/commit', { sessionId, epoch, entryEpoch, seq, payloadHex })
   }
 
-  async function truncateOn(endpoint, sessionId, epoch, keepSeq) {
-    return call(endpoint, 'POST', '/sessions/truncate', { sessionId, epoch, keepSeq })
+  async function syncOn(endpoint, sessionId, epoch, tics) {
+    return call(endpoint, 'POST', '/sessions/sync', { sessionId, epoch, tics })
   }
 
   async function backfill(endpoint, sessionId, epoch, fromSeq, toSeq) {
@@ -573,14 +608,6 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
     return ea !== eb ? ea > eb : la > lb
   }
 
-  function matchingPrefixLen(have, target) {
-    const n = Math.min(have.length, target.length)
-    for (let i = 0; i < n; i++) {
-      if (have[i].payloadHex !== target[i].payloadHex) return i
-    }
-    return n
-  }
-
   function reconcileTics(logs) {
     for (const log of logs) {
       for (let i = 0; i < log.length; i++) {
@@ -611,19 +638,31 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
     for (const { body } of fenced) {
       for (const c of body.closures) closures.set(c.epoch, c)
     }
-    await Promise.all(fenced.map(async ({ endpoint, body }) => {
-      const matchLen = matchingPrefixLen(body.tics, winner)
-      if (body.tics.length > matchLen) {
-        const tr = await truncateOn(endpoint, sessionId, proposedEpoch, matchLen)
-        if (tr.status !== 200) return
+    // Paxos/VR re-proposal: atomically sync and re-stamp every adopted entry to
+    // proposedEpoch across a quorum before returning (prevents Raft Figure 8
+    // replacement of adopted entries by a later epoch).
+    const syncPayload = winner.map((t) => ({ seq: t.seq, payloadHex: t.payloadHex }))
+    const results = await Promise.all(
+      fenced.map(({ endpoint }) => syncOn(endpoint, sessionId, proposedEpoch, syncPayload)),
+    )
+    let synced = 0
+    for (const r of results) {
+      if (r.status === 200) synced++
+      else if (r.status === 409 && r.body?.error === 'stale_epoch') {
+        const voterEpoch = r.body.currentEpoch
+        if (voterEpoch === undefined || voterEpoch > proposedEpoch) {
+          throw new StaleEpochError(`epoch ${proposedEpoch} was fenced during sync (current ${voterEpoch})`, {
+            sessionId, epoch: proposedEpoch, currentEpoch: voterEpoch,
+          })
+        }
       }
-      for (let i = matchLen; i < winner.length; i++) {
-        const t = winner[i]
-        const r = await commitOn(endpoint, sessionId, proposedEpoch, t.seq, t.payloadHex, t.epoch)
-        if (r.status !== 200) break
-      }
-    }))
-    const tics = winner.map((t) => ({ seq: t.seq, epoch: t.epoch, payload: Buffer.from(t.payloadHex, 'hex') }))
+    }
+    if (synced < quorum) {
+      throw new QuorumUnavailableError(`sync: ${synced} of ${quorum} voters accepted`, {
+        needed: quorum, reachable: synced,
+      })
+    }
+    const tics = winner.map((t) => ({ seq: t.seq, epoch: proposedEpoch, payload: Buffer.from(t.payloadHex, 'hex') }))
     history.set(sessionId, new Map(tics.map((t) => [t.seq, t.payload])))
     const session = { ...fenced[0].body.session, epoch: proposedEpoch, ownerId: newOwnerId }
     return {

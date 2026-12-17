@@ -222,6 +222,144 @@ test('a fenced controller at epoch 1 is rejected with StaleEpochError', async ()
   }
 })
 
+test('a lagging voter returning at an older epoch does not wedge the new epoch-2 controller', async () => {
+  const dir = await tempDir()
+  const v0 = await startLocalVoter(dir, 'lag0')
+  const v1 = await startLocalVoter(dir, 'lag1')
+  const v2 = await startLocalVoter(dir, 'lag2')
+  const port0 = new URL(v0.endpoint).port
+  const endpoints = [v0.endpoint, v1.endpoint, v2.endpoint]
+  const ctl1 = createQuorumClient({ endpoints, timeoutMs: 2000 })
+  const ctl2 = createQuorumClient({ endpoints, timeoutMs: 2000 })
+  const sid = 'lagging-voter'
+  try {
+    await ctl1.createSession(sid, 'ctl1')
+    await ctl1.commitTic(sid, 1, 1, encodeTicPayload(scriptCommand(1)))
+
+    // v0 misses the fence to epoch 2, then returns still at epoch 1.
+    await v0.close()
+    const acquired = await ctl2.acquireOrFence(sid, 'ctl2')
+    assert.equal(acquired.epoch, 2)
+    assert.equal(acquired.tics.length, 1)
+
+    const v0Back = await startLocalVoter(dir, 'lag0', { port: Number(port0) })
+    assert.equal(v0Back.endpoint, endpoints[0])
+
+    // v0 answers 409 lagging_epoch (currentEpoch 1 < 2); v1+v2 quorum still succeeds.
+    await ctl2.commitTic(sid, 2, 2, encodeTicPayload(scriptCommand(2)))
+
+    // A stale epoch-1 writer is still rejected by v1+v2 with StaleEpochError.
+    await assert.rejects(
+      ctl1.commitTic(sid, 1, 3, encodeTicPayload(scriptCommand(3))),
+      (err) => err instanceof StaleEpochError && err.currentEpoch === 2,
+    )
+
+    // Next fence catches v0 up to epoch 3 and repairs tic 2.
+    const acquired3 = await ctl2.acquireOrFence(sid, 'ctl3')
+    assert.equal(acquired3.epoch, 3)
+    assert.equal(acquired3.tics.length, 2)
+    await ctl2.commitTic(sid, 3, 3, encodeTicPayload(scriptCommand(3)))
+    const v0Snap = await httpGetJson(`${endpoints[0]}/sessions/${sid}`)
+    assert.equal(v0Snap.status, 200)
+    assert.equal(v0Snap.body.tics.length, 3)
+  } finally {
+    ctl1.close()
+    ctl2.close()
+  }
+})
+
+test('unacknowledged lower-epoch minority suffix on one voter is truncated cleanly on reconcile', async () => {
+  const dir = await tempDir()
+  const v0 = await startLocalVoter(dir, 'suf0')
+  const v1 = await startLocalVoter(dir, 'suf1')
+  const v2 = await startLocalVoter(dir, 'suf2')
+  const port0 = new URL(v0.endpoint).port
+  const endpoints = [v0.endpoint, v1.endpoint, v2.endpoint]
+  const ctl = createQuorumClient({ endpoints, timeoutMs: 2000 })
+  const sid = 'minority-suffix'
+  try {
+    await ctl.createSession(sid, 'ctl1')
+    await ctl.commitTic(sid, 1, 1, encodeTicPayload(scriptCommand(1)))
+
+    // Simulate crashed epoch-1 owner leaving longer unacked tics (seq 2 and 3) on v0 only.
+    const orphan2 = encodeTicPayload({ seq: 2, forward: 50, side: 0, turn: 0, buttons: 0 })
+    const orphan3 = encodeTicPayload({ seq: 3, forward: 50, side: 0, turn: 0, buttons: 0 })
+    for (const [seq, buf] of [[2, orphan2], [3, orphan3]]) {
+      const res = await fetch(`${endpoints[0]}/sessions/commit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: sid, epoch: 1, seq, payloadHex: buf.toString('hex') }),
+      })
+      assert.equal(res.status, 200)
+    }
+
+    // v0 crashes; epoch 2 fences v1+v2 and commits authoritative tic 2.
+    await v0.close()
+    const ep2 = await ctl.acquireOrFence(sid, 'ctl2')
+    assert.equal(ep2.epoch, 2)
+    const auth2 = encodeTicPayload({ seq: 2, forward: -20, side: 10, turn: 64, buttons: 1 })
+    await ctl.commitTic(sid, 2, 2, auth2)
+
+    // v0 returns carrying longer lower-epoch orphan [1, orphan2, orphan3].
+    await startLocalVoter(dir, 'suf0', { port: Number(port0) })
+
+    // read() must select epoch-2 authoritative log [1, auth2], not longer orphan.
+    const readSnap = await ctl.read(sid)
+    assert.equal(readSnap.tics.length, 2)
+    assert.equal(readSnap.tics[1].payloadHex, auth2.toString('hex'))
+
+    // Fencing to epoch 3 truncates v0's stale suffix and repairs v0 with auth2.
+    const ep3 = await ctl.acquireOrFence(sid, 'ctl3')
+    assert.equal(ep3.epoch, 3)
+    assert.equal(ep3.tics.length, 2)
+    assert.equal(ep3.tics[1].payload.toString('hex'), auth2.toString('hex'))
+
+    // All three voters (including repaired v0) now accept tic 3 cleanly.
+    const auth3 = encodeTicPayload(scriptCommand(3))
+    await ctl.commitTic(sid, 3, 3, auth3)
+    const v0Snap = await httpGetJson(`${endpoints[0]}/sessions/${sid}`)
+    assert.equal(v0Snap.status, 200)
+    assert.equal(v0Snap.body.tics.length, 3)
+    assert.equal(v0Snap.body.tics[1].payloadHex, auth2.toString('hex'))
+    assert.equal(v0Snap.body.tics[2].payloadHex, auth3.toString('hex'))
+  } finally {
+    ctl.close()
+  }
+})
+
+test('same-epoch payload divergence still fails stop before bumping voter epochs', async () => {
+  const dir = await tempDir()
+  const v0 = await startLocalVoter(dir, 'cor0')
+  const v1 = await startLocalVoter(dir, 'cor1')
+  const v2 = await startLocalVoter(dir, 'cor2')
+  const endpoints = [v0.endpoint, v1.endpoint, v2.endpoint]
+  const ctl = createQuorumClient({ endpoints, timeoutMs: 2000 })
+  const sid = 'corrupt-same-epoch'
+  try {
+    await ctl.createSession(sid, 'ctl1')
+    const pA = encodeTicPayload({ seq: 1, forward: 10, side: 0, turn: 0, buttons: 0 })
+    const pB = encodeTicPayload({ seq: 1, forward: -10, side: 0, turn: 0, buttons: 0 })
+    await fetch(`${endpoints[0]}/sessions/commit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid, epoch: 1, seq: 1, payloadHex: pA.toString('hex') }),
+    })
+    await fetch(`${endpoints[1]}/sessions/commit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid, epoch: 1, seq: 1, payloadHex: pB.toString('hex') }),
+    })
+    await assert.rejects(ctl.acquireOrFence(sid, 'ctl2'), /divergent committed payload/)
+    for (const ep of endpoints) {
+      const snap = await httpGetJson(`${ep}/sessions/${sid}`)
+      assert.equal(snap.status, 200)
+      assert.equal(snap.body.session.epoch, 1)
+    }
+  } finally {
+    ctl.close()
+  }
+})
+
 // ---- d) Live SIGKILL failover --------------------------------------------
 
 test('SIGKILL of controller, its worker and voter 0 loses no tics and keeps 120/120 frame hashes', { timeout: 240000 }, async () => {

@@ -180,6 +180,7 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
     lastSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) AS last FROM tics WHERE session_id = ?'),
     getTic: db.prepare('SELECT payload FROM tics WHERE session_id = ? AND seq = ?'),
     insertTic: db.prepare('INSERT INTO tics (session_id, seq, epoch, payload) VALUES (?, ?, ?, ?)'),
+    truncateTics: db.prepare('DELETE FROM tics WHERE session_id = ? AND seq > ?'),
     allTics: db.prepare('SELECT seq, epoch, payload FROM tics WHERE session_id = ? ORDER BY seq'),
     allClosures: db.prepare('SELECT epoch, owner_id, last_seq FROM closures WHERE session_id = ? ORDER BY epoch'),
     insertClosure: db.prepare('INSERT OR REPLACE INTO closures (session_id, epoch, owner_id, last_seq) VALUES (?, ?, ?, ?)'),
@@ -239,6 +240,9 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
   function commit(body) {
     const sessionId = requireString(body, 'sessionId')
     const epoch = requireInt(body, 'epoch', 1, Number.MAX_SAFE_INTEGER)
+    const entryEpoch = body.entryEpoch === undefined
+      ? epoch
+      : requireInt(body, 'entryEpoch', 1, epoch)
     const seq = requireInt(body, 'seq', 1, MAX_SEQ)
     if (typeof body.payloadHex !== 'string' || body.payloadHex.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(body.payloadHex)) {
       throw new HttpError(400, { error: 'bad_request', field: 'payloadHex' })
@@ -254,7 +258,8 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
 
     const current = q.getSession.get(sessionId)
     if (!current) return [404, { error: 'unknown_session' }]
-    if (epoch !== current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
+    if (epoch < current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
+    if (epoch > current.epoch) return [409, { error: 'lagging_epoch', currentEpoch: current.epoch }]
     const last = q.lastSeq.get(sessionId).last
     if (seq <= last) {
       const existing = q.getTic.get(sessionId, seq)
@@ -262,8 +267,20 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
       return [409, { error: 'conflict', lastSeq: last }]
     }
     if (seq !== last + 1) return [409, { error: 'gap', lastSeq: last }]
-    tx(() => q.insertTic.run(sessionId, seq, epoch, payload))
+    tx(() => q.insertTic.run(sessionId, seq, entryEpoch, payload))
     return [200, { ok: true, lastSeq: seq }]
+  }
+
+  function truncate(body) {
+    const sessionId = requireString(body, 'sessionId')
+    const epoch = requireInt(body, 'epoch', 1, Number.MAX_SAFE_INTEGER)
+    const keepSeq = requireInt(body, 'keepSeq', 0, MAX_SEQ)
+    const current = q.getSession.get(sessionId)
+    if (!current) return [404, { error: 'unknown_session' }]
+    if (epoch < current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
+    if (epoch > current.epoch) return [409, { error: 'lagging_epoch', currentEpoch: current.epoch }]
+    tx(() => q.truncateTics.run(sessionId, keepSeq))
+    return [200, { ok: true, keepSeq }]
   }
 
   function authorized(header) {
@@ -279,6 +296,7 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
     if (method === 'POST' && pathname === '/sessions/create') return create(body)
     if (method === 'POST' && pathname === '/sessions/fence') return fence(body)
     if (method === 'POST' && pathname === '/sessions/commit') return commit(body)
+    if (method === 'POST' && pathname === '/sessions/truncate') return truncate(body)
     if (method === 'GET' && pathname.startsWith('/sessions/')) {
       let id
       try { id = decodeURIComponent(pathname.slice('/sessions/'.length)) } catch { return [400, { error: 'bad_request' }] }
@@ -403,8 +421,12 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
     log.set(seq, payload)
   }
 
-  async function commitOn(endpoint, sessionId, epoch, seq, payloadHex) {
-    return call(endpoint, 'POST', '/sessions/commit', { sessionId, epoch, seq, payloadHex })
+  async function commitOn(endpoint, sessionId, epoch, seq, payloadHex, entryEpoch = epoch) {
+    return call(endpoint, 'POST', '/sessions/commit', { sessionId, epoch, entryEpoch, seq, payloadHex })
+  }
+
+  async function truncateOn(endpoint, sessionId, epoch, keepSeq) {
+    return call(endpoint, 'POST', '/sessions/truncate', { sessionId, epoch, keepSeq })
   }
 
   async function backfill(endpoint, sessionId, epoch, fromSeq, toSeq) {
@@ -427,7 +449,12 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
       }
     }
     if (r.status === 200) return { kind: 'ok' }
-    if (r.status === 409 && r.body?.error === 'stale_epoch') return { kind: 'stale', currentEpoch: r.body.currentEpoch }
+    if (r.status === 409 && r.body?.error === 'stale_epoch') {
+      const voterEpoch = r.body.currentEpoch
+      if (voterEpoch === undefined || voterEpoch > epoch) {
+        return { kind: 'stale', currentEpoch: voterEpoch }
+      }
+    }
     return { kind: 'fail' }
   }
 
@@ -490,19 +517,28 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
       const rs = await Promise.all(endpoints.map((ep) => call(ep, 'GET', `/sessions/${encodeURIComponent(sessionId)}`)))
       const oks = rs.filter((r) => r.status === 200).map((r) => r.body)
       if (oks.length < quorum) throw new QuorumUnavailableError(`read: ${oks.length} of ${quorum} voters answered`, { needed: quorum, reachable: oks.length })
-      // Any read quorum intersects every commit quorum, so the longest log holds all committed tics.
-      return oks.reduce((best, snap) => (snap.tics.length > best.tics.length ? snap : best))
+      const winnerTics = reconcileTics(oks.map((s) => s.tics))
+      const bestSession = oks.reduce((best, s) => (s.session.epoch > best.session.epoch ? s : best)).session
+      const closures = new Map()
+      for (const s of oks) for (const c of s.closures) closures.set(c.epoch, c)
+      return {
+        session: bestSession,
+        tics: winnerTics,
+        closures: [...closures.values()].sort((a, b) => a.epoch - b.epoch),
+      }
     },
 
-    // Takeover: read a quorum, fence a quorum at max+1, verify the union of
-    // fenced logs is contiguous with identical payloads, then repair lagging
-    // fenced voters at the new epoch.
+    // Takeover: read a quorum, fence a quorum at max+1, reconcile logs by
+    // highest (last_entry_epoch, length), truncate stale lower-epoch suffixes,
+    // and repair lagging fenced voters at the new epoch.
     async acquireOrFence(sessionId, newOwnerId) {
       assertOpen()
       const sid = encodeURIComponent(sessionId)
       const reads = await Promise.all(endpoints.map((ep) => call(ep, 'GET', `/sessions/${sid}`)))
       const seen = reads.filter((r) => r.status === 200)
       if (seen.length < quorum) throw new QuorumUnavailableError(`acquire: ${seen.length} of ${quorum} voters answered`, { needed: quorum, reachable: seen.length })
+      // Fail fast on genuine same-epoch corruption before bumping voter epochs.
+      reconcileTics(seen.map((r) => r.body.tics))
       let proposedEpoch = Math.max(...seen.map((r) => r.body.session.epoch)) + 1
 
       for (let attempt = 0; attempt < MAX_FENCE_ATTEMPTS; attempt++) {
@@ -526,33 +562,68 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
     },
   }
 
+  function logRank(tics) {
+    if (tics.length === 0) return [0, 0]
+    return [tics[tics.length - 1].epoch, tics.length]
+  }
+
+  function rankHigher(a, b) {
+    const [ea, la] = logRank(a)
+    const [eb, lb] = logRank(b)
+    return ea !== eb ? ea > eb : la > lb
+  }
+
+  function matchingPrefixLen(have, target) {
+    const n = Math.min(have.length, target.length)
+    for (let i = 0; i < n; i++) {
+      if (have[i].payloadHex !== target[i].payloadHex) return i
+    }
+    return n
+  }
+
+  function reconcileTics(logs) {
+    for (const log of logs) {
+      for (let i = 0; i < log.length; i++) {
+        if (log[i].seq !== i + 1) {
+          throw new Error(`non-contiguous log after fence: expected seq ${i + 1}, found ${log[i].seq}`)
+        }
+      }
+    }
+    if (logs.length === 0) return []
+    const winner = logs.reduce((best, log) => (rankHigher(log, best) ? log : best), logs[0])
+    for (const other of logs) {
+      const n = Math.min(winner.length, other.length)
+      for (let i = 0; i < n; i++) {
+        if (other[i].payloadHex !== winner[i].payloadHex) {
+          if (other[i].epoch === winner[i].epoch) {
+            throw new Error(`divergent committed payload at seq ${winner[i].seq} within epoch ${winner[i].epoch}`)
+          }
+          break
+        }
+      }
+    }
+    return winner
+  }
+
   async function finishTakeover(sessionId, newOwnerId, proposedEpoch, fenced) {
-    const union = new Map()
+    const winner = reconcileTics(fenced.map(({ body }) => body.tics))
     const closures = new Map()
     for (const { body } of fenced) {
-      for (const t of body.tics) {
-        const prior = union.get(t.seq)
-        if (prior && prior.payloadHex !== t.payloadHex) throw new Error(`divergent committed payload at seq ${t.seq}`)
-        if (!prior || t.epoch > prior.epoch) union.set(t.seq, t)
-      }
       for (const c of body.closures) closures.set(c.epoch, c)
     }
-    const seqs = [...union.keys()].sort((a, b) => a - b)
-    seqs.forEach((seq, i) => {
-      if (seq !== i + 1) throw new Error(`non-contiguous log after fence: expected seq ${i + 1}, found ${seq}`)
-    })
-    const lastSeq = seqs.length
     await Promise.all(fenced.map(async ({ endpoint, body }) => {
-      const have = body.tics.length === 0 ? 0 : body.tics[body.tics.length - 1].seq
-      for (let seq = have + 1; seq <= lastSeq; seq++) {
-        const r = await commitOn(endpoint, sessionId, proposedEpoch, seq, union.get(seq).payloadHex)
+      const matchLen = matchingPrefixLen(body.tics, winner)
+      if (body.tics.length > matchLen) {
+        const tr = await truncateOn(endpoint, sessionId, proposedEpoch, matchLen)
+        if (tr.status !== 200) return
+      }
+      for (let i = matchLen; i < winner.length; i++) {
+        const t = winner[i]
+        const r = await commitOn(endpoint, sessionId, proposedEpoch, t.seq, t.payloadHex, t.epoch)
         if (r.status !== 200) break
       }
     }))
-    const tics = seqs.map((seq) => {
-      const t = union.get(seq)
-      return { seq, epoch: t.epoch, payload: Buffer.from(t.payloadHex, 'hex') }
-    })
+    const tics = winner.map((t) => ({ seq: t.seq, epoch: t.epoch, payload: Buffer.from(t.payloadHex, 'hex') }))
     history.set(sessionId, new Map(tics.map((t) => [t.seq, t.payload])))
     const session = { ...fenced[0].body.session, epoch: proposedEpoch, ownerId: newOwnerId }
     return {

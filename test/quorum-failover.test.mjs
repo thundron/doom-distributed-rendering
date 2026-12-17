@@ -610,11 +610,69 @@ test('Bug E: duplicate or delayed sync does not roll back post-sync committed ti
     v2 = await startLocalVoter(dir, 'buge-2', { port: port2 })
     const ep3 = await ctl.acquireOrFence(sid, 'g3')
     assert.equal(ep3.epoch, 3)
+    assert.equal(ep3.session.syncedEpoch, 3)
     assert.deepEqual(
       ep3.tics.map((t) => t.payload.toString('hex')),
       [ticA.toString('hex'), ticY.toString('hex')],
     )
     void port1
+  } finally {
+    ctl.close()
+  }
+})
+
+test('2-of-3 createSession bootstraps recovered 3rd voter on takeover and hardens voter routes', async () => {
+  const dir = await tempDir()
+  let v0 = await startLocalVoter(dir, 'boot-0')
+  let v1 = await startLocalVoter(dir, 'boot-1')
+  const v2 = await startLocalVoter(dir, 'boot-2')
+  const port0 = Number(new URL(v0.endpoint).port)
+  const endpoints = [v0.endpoint, v1.endpoint, v2.endpoint]
+  const ctl = createQuorumClient({ endpoints, timeoutMs: 2000 })
+  const post = async (ep, path, body) => {
+    const res = await fetch(`${ep}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return { status: res.status, body: await res.json() }
+  }
+  const sid = 'partial-create-bootstrap'
+  const tic1 = encodeTicPayload({ seq: 1, forward: 10, side: 0, turn: 0, buttons: 0 })
+  const tic2 = encodeTicPayload({ seq: 2, forward: 20, side: 0, turn: 0, buttons: 0 })
+  try {
+    // v0 down during createSession (2-of-3 succeeds on {v1, v2}).
+    await v0.close()
+    await ctl.createSession(sid, 'g1', { players: 1 })
+    await ctl.commitTic(sid, 1, 1, tic1)
+
+    // v0 recovers (404); takeover bootstraps v0 and syncs all 3 voters to epoch 2.
+    v0 = await startLocalVoter(dir, 'boot-0', { port: port0 })
+    const ep2 = await ctl.acquireOrFence(sid, 'g2')
+    assert.equal(ep2.epoch, 2)
+    assert.equal(ep2.session.syncedEpoch, 2)
+    assert.deepEqual(ep2.tics.map((t) => t.payload.toString('hex')), [tic1.toString('hex')])
+
+    // Legacy /sessions/truncate must be removed (404).
+    const tr = await post(endpoints[0], '/sessions/truncate', { sessionId: sid, epoch: 2, keepSeq: 0 })
+    assert.equal(tr.status, 404)
+
+    // Forged lower entryEpoch and ownerless sync must be rejected (400).
+    const badEpoch = await post(endpoints[0], '/sessions/commit', {
+      sessionId: sid, epoch: 2, entryEpoch: 1, seq: 2, payloadHex: tic2.toString('hex'),
+    })
+    assert.equal(badEpoch.status, 400)
+    const noOwner = await post(endpoints[0], '/sessions/sync', {
+      sessionId: sid, epoch: 2, tics: [{ seq: 1, payloadHex: tic1.toString('hex') }],
+    })
+    assert.equal(noOwner.status, 400)
+
+    // Kill v1: {v0, v2} MUST still form a working quorum with f=1 restored!
+    await v1.close()
+    await ctl.commitTic(sid, 2, 2, tic2)
+    const ep3 = await ctl.acquireOrFence(sid, 'g3')
+    assert.equal(ep3.epoch, 3)
+    assert.deepEqual(ep3.tics.map((t) => t.payload.toString('hex')), [tic1.toString('hex'), tic2.toString('hex')])
   } finally {
     ctl.close()
   }

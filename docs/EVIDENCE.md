@@ -14,13 +14,13 @@ This directory vendors the sanitized raw JSON benchmark logs backing the single-
 | `split-cross-paced.json` | Split `2/100 ms` RTT, 35 Hz paced (`n = 1`) | p50 `104.13 ms`, p95 `316.25 ms`, `0/120` on-time |
 | `recovery-cross.json` | Unpaced warm-spare switch at tic 61 (`n = 1`) | `120/120` exact |
 | `recovery-cross-paced.json` | 35 Hz warm-spare switch at tic 61 (`n = 1`) | split p50 `104.68 ms` -> spare `4.43 ms` (`60/60` on-time), `120/120` exact |
-| `quorum-failover.json` | 3-voter SQLite WAL quorum + `SIGKILL` at tic 60 (`n = 5` reps, recorded at `280c88f` after `synced_epoch` + atomic `/sessions/sync`) | commit p50 `1.41 ms`, p95 `1.84 ms`, fence+sync `6.79 ms`, replay `0.71 ms`, 1st resumed frame `98.4 ms`, `120/120` exact across 5/5 reps, 4P burst `1,793 tics/s` |
+| `quorum-failover.json` | 3-voter SQLite WAL quorum + `SIGKILL` at tic 60 (`n = 5` reps, Controller #2 configured with all 3 voter endpoints including killed `V0`) | end-to-end frame p50 `1.78 ms` / p95 `2.25 ms` (commit-only `1.46 / 1.89 ms`), fence+sync `7.35 ms`, `MSIM` write `0.68 ms` + drain/frame-61 `0.35 ms`, `SIGKILL`-to-frame-61 `98.4 ms` median (`95.8–103.0 ms`), `120/120` steady-state paced exact frames across 5/5 reps, 4P burst `1,749 tics/s` |
 
 ## Physical WAN Benchmarks (`data/wan/`, Public HyperDHT, 0 Open Inbound Ports)
 
 | File | Deployment | Key Result |
 | --- | --- | --- |
-| `multiregion_3continent_doom.json` | 8-host 3-continent mesh (Mac `arm64` EU + GCP Frankfurt / South Carolina / Tokyo + Colab T4, `n = 1` per cell) | Intra-region EU/US/Asia `3.34 / 3.81 / 3.47 ms` (`0` misses); Mac+EU1 `21.79 ms` (`0` misses); Mac+US1 -> EU1 spare `119.8 -> 21.5 ms` (`60 -> 0` misses); `100%` exact SHA-256 on all completed runs |
+| `multiregion_3continent_doom.json` | 7-host 3-continent mesh (Mac `arm64` EU + GCP Frankfurt / South Carolina / Tokyo, `n = 1` per cell; Colab T4 runs are in `wan_*_doom.json`) | Intra-region EU/US/Asia `3.34 / 3.81 / 3.47 ms` (`0` misses); Mac+EU1 `21.79 ms` (`0` misses); Mac+US1 -> EU1 spare `119.8 -> 21.5 ms` (`60 -> 0` misses); `100%` exact SHA-256 on all completed runs |
 | `wan_high_power_doom.json` | Mac High Power + Colab T4 (`n = 1`) | Cross-arch `arm64`/`x86_64` split and recovery over public HyperDHT |
 | `wan_low_power_doom.json` | Mac Low Power + Colab T4 (`n = 1`) | Cross-arch `arm64`/`x86_64` split and recovery over public HyperDHT |
 

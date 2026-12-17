@@ -183,7 +183,7 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
   db.exec(SCHEMA)
   const cols = new Set(db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name))
   if (!cols.has('synced_epoch')) {
-    db.exec('ALTER TABLE sessions ADD COLUMN synced_epoch INTEGER NOT NULL DEFAULT 1')
+    db.exec('ALTER TABLE sessions ADD COLUMN synced_epoch INTEGER NOT NULL DEFAULT 1; UPDATE sessions SET synced_epoch = epoch;')
   }
   const q = {
     getSession: db.prepare('SELECT session_id, epoch, synced_epoch, owner_id, players, created_at FROM sessions WHERE session_id = ?'),
@@ -253,9 +253,10 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
   function commit(body) {
     const sessionId = requireString(body, 'sessionId')
     const epoch = requireInt(body, 'epoch', 1, Number.MAX_SAFE_INTEGER)
-    const entryEpoch = body.entryEpoch === undefined
-      ? epoch
-      : requireInt(body, 'entryEpoch', 1, epoch)
+    if (body.entryEpoch !== undefined) {
+      const entryEpoch = requireInt(body, 'entryEpoch', 1, Number.MAX_SAFE_INTEGER)
+      if (entryEpoch !== epoch) throw new HttpError(400, { error: 'bad_request', field: 'entryEpoch' })
+    }
     const seq = requireInt(body, 'seq', 1, MAX_SEQ)
     if (typeof body.payloadHex !== 'string' || body.payloadHex.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(body.payloadHex)) {
       throw new HttpError(400, { error: 'bad_request', field: 'payloadHex' })
@@ -271,6 +272,10 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
 
     const current = q.getSession.get(sessionId)
     if (!current) return [404, { error: 'unknown_session' }]
+    const payloadPlayers = Array.isArray(decoded.cmds) ? decoded.cmds.length : 1
+    if (payloadPlayers !== current.players) {
+      throw new HttpError(400, { error: 'player_count_mismatch', expected: current.players, got: payloadPlayers })
+    }
     if (epoch < current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
     if (epoch > current.epoch) return [409, { error: 'lagging_epoch', currentEpoch: current.epoch }]
     if (current.synced_epoch !== current.epoch) {
@@ -283,29 +288,14 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
       return [409, { error: 'conflict', lastSeq: last }]
     }
     if (seq !== last + 1) return [409, { error: 'gap', lastSeq: last }]
-    tx(() => q.insertTic.run(sessionId, seq, entryEpoch, payload))
+    tx(() => q.insertTic.run(sessionId, seq, current.epoch, payload))
     return [200, { ok: true, lastSeq: seq }]
-  }
-
-  function truncate(body) {
-    const sessionId = requireString(body, 'sessionId')
-    const epoch = requireInt(body, 'epoch', 1, Number.MAX_SAFE_INTEGER)
-    const keepSeq = requireInt(body, 'keepSeq', 0, MAX_SEQ)
-    const current = q.getSession.get(sessionId)
-    if (!current) return [404, { error: 'unknown_session' }]
-    if (epoch < current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
-    if (epoch > current.epoch) return [409, { error: 'lagging_epoch', currentEpoch: current.epoch }]
-    if (current.synced_epoch !== current.epoch) {
-      return [409, { error: 'unsynced_epoch', currentEpoch: current.epoch, syncedEpoch: current.synced_epoch }]
-    }
-    tx(() => q.truncateTics.run(sessionId, keepSeq))
-    return [200, { ok: true, keepSeq }]
   }
 
   function sync(body) {
     const sessionId = requireString(body, 'sessionId')
     const epoch = requireInt(body, 'epoch', 1, Number.MAX_SAFE_INTEGER)
-    const ownerId = body.ownerId === undefined ? null : requireString(body, 'ownerId')
+    const ownerId = requireString(body, 'ownerId')
     if (!Array.isArray(body.tics)) throw new HttpError(400, { error: 'bad_request', field: 'tics' })
     const parsed = []
     for (let i = 0; i < body.tics.length; i++) {
@@ -324,13 +314,18 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
         throw new HttpError(400, { error: 'bad_payload' })
       }
       if (decoded.seq !== seq) throw new HttpError(400, { error: 'payload_seq_mismatch' })
-      parsed.push({ seq, payload })
+      parsed.push({ seq, payload, players: Array.isArray(decoded.cmds) ? decoded.cmds.length : 1 })
     }
     const current = q.getSession.get(sessionId)
     if (!current) return [404, { error: 'unknown_session' }]
+    for (const item of parsed) {
+      if (item.players !== current.players) {
+        throw new HttpError(400, { error: 'player_count_mismatch', expected: current.players, got: item.players })
+      }
+    }
     if (epoch < current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
     if (epoch > current.epoch) return [409, { error: 'lagging_epoch', currentEpoch: current.epoch }]
-    if (ownerId !== null && ownerId !== current.owner_id) {
+    if (ownerId !== current.owner_id) {
       return [409, { error: 'owner_mismatch', ownerId: current.owner_id }]
     }
     if (current.synced_epoch >= current.epoch) {
@@ -366,7 +361,6 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
     if (method === 'POST' && pathname === '/sessions/create') return create(body)
     if (method === 'POST' && pathname === '/sessions/fence') return fence(body)
     if (method === 'POST' && pathname === '/sessions/commit') return commit(body)
-    if (method === 'POST' && pathname === '/sessions/truncate') return truncate(body)
     if (method === 'POST' && pathname === '/sessions/sync') return sync(body)
     if (method === 'GET' && pathname.startsWith('/sessions/')) {
       let id
@@ -393,10 +387,12 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
       }
       const [status, out] = route(req.method, url.pathname, body)
       reply(status, out)
-    }, (err) => {
-      if (err instanceof HttpError) reply(err.status, err.body)
-      else reply(500, { error: 'internal' })
-    }).catch(() => {})
+    }).catch((err) => {
+      try {
+        if (err instanceof HttpError) reply(err.status, err.body)
+        else reply(500, { error: 'internal' })
+      } catch {}
+    })
   })
   server.keepAliveTimeout = 5000
 
@@ -434,6 +430,7 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
   const agent = new Agent({ keepAlive: true, maxSockets: 8 })
   // Client-side log of tics it has seen committed, used to repair lagging voters.
   const history = new Map()
+  const backfilling = new Map()
   let closed = false
 
   function assertOpen() {
@@ -501,21 +498,39 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
   }
 
   async function backfill(endpoint, sessionId, epoch, fromSeq, toSeq) {
-    const log = history.get(sessionId)
-    if (!log) return false
-    for (let seq = fromSeq; seq <= toSeq; seq++) {
-      const payload = log.get(seq)
-      if (!payload) return false
-      const r = await commitOn(endpoint, sessionId, epoch, seq, payload.toString('hex'))
-      if (r.status !== 200) return false
+    const key = `${endpoint}|${sessionId}`
+    if (backfilling.has(key)) return backfilling.get(key)
+    const work = (async () => {
+      const log = history.get(sessionId)
+      if (!log) return { kind: 'fail' }
+      for (let seq = fromSeq; seq <= toSeq; seq++) {
+        const payload = log.get(seq)
+        if (!payload) return { kind: 'fail' }
+        const r = await commitOn(endpoint, sessionId, epoch, seq, payload.toString('hex'))
+        if (r.status === 409 && r.body?.error === 'stale_epoch') {
+          const voterEpoch = r.body.currentEpoch
+          if (voterEpoch === undefined || voterEpoch > epoch) {
+            return { kind: 'stale', currentEpoch: voterEpoch }
+          }
+        }
+        if (r.status !== 200) return { kind: 'fail' }
+      }
+      return { kind: 'ok' }
+    })()
+    backfilling.set(key, work)
+    try {
+      return await work
+    } finally {
+      if (backfilling.get(key) === work) backfilling.delete(key)
     }
-    return true
   }
 
   async function commitVoter(endpoint, sessionId, epoch, seq, payloadHex) {
     let r = await commitOn(endpoint, sessionId, epoch, seq, payloadHex)
     if (r.status === 409 && r.body?.error === 'gap' && Number.isInteger(r.body.lastSeq)) {
-      if (await backfill(endpoint, sessionId, epoch, r.body.lastSeq + 1, seq - 1)) {
+      const bf = await backfill(endpoint, sessionId, epoch, r.body.lastSeq + 1, seq - 1)
+      if (bf.kind === 'stale') return bf
+      if (bf.kind === 'ok') {
         r = await commitOn(endpoint, sessionId, epoch, seq, payloadHex)
       }
     }
@@ -591,7 +606,12 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
       const winnerTics = reconcileTics(oks.map((s) => s.tics))
       const bestSession = oks.reduce((best, s) => (s.session.epoch > best.session.epoch ? s : best)).session
       const closures = new Map()
-      for (const s of oks) for (const c of s.closures) closures.set(c.epoch, c)
+      for (const s of oks) {
+        for (const c of s.closures) {
+          const prev = closures.get(c.epoch)
+          if (!prev || c.lastSeq > prev.lastSeq) closures.set(c.epoch, c)
+        }
+      }
       return {
         session: bestSession,
         tics: winnerTics,
@@ -599,29 +619,55 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
       }
     },
 
-    // Takeover: read a quorum, fence a quorum at max+1, reconcile logs by
-    // highest (last_entry_epoch, length), truncate stale lower-epoch suffixes,
-    // and repair lagging fenced voters at the new epoch.
+    // Takeover: read a quorum, bootstrap any 404 voter that missed creation,
+    // fence a quorum at max+1, reconcile logs by highest (last_entry_epoch,
+    // length), and atomically sync/re-stamp fenced voters at the new epoch.
     async acquireOrFence(sessionId, newOwnerId) {
       assertOpen()
       const sid = encodeURIComponent(sessionId)
       const reads = await Promise.all(endpoints.map((ep) => call(ep, 'GET', `/sessions/${sid}`)))
       const seen = reads.filter((r) => r.status === 200)
-      if (seen.length < quorum) throw new QuorumUnavailableError(`acquire: ${seen.length} of ${quorum} voters answered`, { needed: quorum, reachable: seen.length })
+      const missing = reads.flatMap((r, i) => (r.status === 404 ? [endpoints[i]] : []))
+      if (seen.length + missing.length < quorum || seen.length === 0) {
+        throw new QuorumUnavailableError(`acquire: ${seen.length} of ${quorum} voters answered`, { needed: quorum, reachable: seen.length })
+      }
       // Fail fast on genuine same-epoch corruption before bumping voter epochs.
       reconcileTics(seen.map((r) => r.body.tics))
+
+      // Bootstrap any reachable voter that missed initial 2-of-3 createSession.
+      if (missing.length > 0) {
+        const bestSeen = seen.reduce((best, r) => (
+          rankHigher(r.body.tics, best.body.tics) ? r : best
+        ), seen[0]).body.session
+        await Promise.all(missing.map((ep) =>
+          call(ep, 'POST', '/sessions/create', {
+            sessionId, ownerId: bestSeen.ownerId, players: bestSeen.players,
+          })))
+      }
+
       let proposedEpoch = Math.max(...seen.map((r) => r.body.session.epoch)) + 1
 
       for (let attempt = 0; attempt < MAX_FENCE_ATTEMPTS; attempt++) {
         const rs = await Promise.all(endpoints.map((ep) =>
-          call(ep, 'POST', '/sessions/fence', { sessionId, newOwnerId, proposedEpoch }, { retry: false })))
+          call(ep, 'POST', '/sessions/fence', { sessionId, newOwnerId, proposedEpoch })))
         const fenced = rs.flatMap((r, i) => (r.status === 200 ? [{ endpoint: endpoints[i], body: r.body }] : []))
-        if (fenced.length >= quorum) return finishTakeover(sessionId, newOwnerId, proposedEpoch, fenced)
         const stale = rs.filter((r) => r.status === 409 && r.body?.error === 'stale_epoch')
+        const maxStale = stale.length > 0 ? Math.max(...stale.map((r) => r.body.currentEpoch)) : 0
+        if (fenced.length >= quorum && maxStale <= proposedEpoch) {
+          try {
+            return await finishTakeover(sessionId, newOwnerId, proposedEpoch, fenced)
+          } catch (err) {
+            if (err instanceof StaleEpochError && Number.isInteger(err.currentEpoch)) {
+              proposedEpoch = Math.max(proposedEpoch + 1, err.currentEpoch + 1)
+              continue
+            }
+            throw err
+          }
+        }
         if (stale.length === 0) {
           throw new QuorumUnavailableError(`fence: ${fenced.length} of ${quorum} voters fenced`, { needed: quorum, reachable: fenced.length })
         }
-        proposedEpoch = Math.max(...stale.map((r) => r.body.currentEpoch)) + 1
+        proposedEpoch = Math.max(proposedEpoch + 1, maxStale + 1)
       }
       throw new QuorumUnavailableError('fence: contention, retry budget exhausted', { needed: quorum, reachable: 0 })
     },
@@ -670,9 +716,13 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
 
   async function finishTakeover(sessionId, newOwnerId, proposedEpoch, fenced) {
     const winner = reconcileTics(fenced.map(({ body }) => body.tics))
+    const bestFenced = fenced.reduce((best, f) => (rankHigher(f.body.tics, best.body.tics) ? f : best), fenced[0])
     const closures = new Map()
     for (const { body } of fenced) {
-      for (const c of body.closures) closures.set(c.epoch, c)
+      for (const c of body.closures) {
+        const prev = closures.get(c.epoch)
+        if (!prev || c.lastSeq > prev.lastSeq) closures.set(c.epoch, c)
+      }
     }
     // Paxos/VR re-proposal: atomically sync and re-stamp every adopted entry to
     // proposedEpoch across a quorum before returning (prevents Raft Figure 8
@@ -700,7 +750,12 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
     }
     const tics = winner.map((t) => ({ seq: t.seq, epoch: proposedEpoch, payload: Buffer.from(t.payloadHex, 'hex') }))
     history.set(sessionId, new Map(tics.map((t) => [t.seq, t.payload])))
-    const session = { ...fenced[0].body.session, epoch: proposedEpoch, ownerId: newOwnerId }
+    const session = {
+      ...bestFenced.body.session,
+      epoch: proposedEpoch,
+      syncedEpoch: proposedEpoch,
+      ownerId: newOwnerId,
+    }
     return {
       session,
       epoch: proposedEpoch,

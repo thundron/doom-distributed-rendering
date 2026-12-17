@@ -571,6 +571,7 @@ export async function openFleet({
       // re-enter through catch-up, never by skipping history.
       for (const c of [...cands.values()]) {
         if (c.state === 'active' && c.pending >= WINDOW) {
+          c.generation++
           c.state = 'failed'
           c.failure = 'pipeline full'
           policy.failed(c.id, c.failure)

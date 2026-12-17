@@ -85,6 +85,10 @@ export async function openQuorumController({
       if (busy) throw new Error('controller step is not reentrant')
       const seq = lastSeq + 1
       if (!cmd || cmd.seq !== seq) throw new RangeError(`expected command seq ${seq}`)
+      const cmdPlayers = Array.isArray(cmd.cmds) ? cmd.cmds.length : 1
+      if (cmdPlayers !== activePlayers) {
+        throw new RangeError(`expected ${activePlayers}-player command, got ${cmdPlayers}`)
+      }
       busy = true
       try {
         const payload = encodeTicPayload(cmd)
@@ -92,7 +96,14 @@ export async function openQuorumController({
         await quorum.commitTic(sessionId, epoch, seq, payload)
         const t1 = performance.now()
         lastSeq = seq
-        const frame = await engine.step(cmd)
+        let frame
+        try {
+          frame = await engine.step(cmd)
+        } catch (err) {
+          closed = true
+          await engine.close().catch(() => {})
+          throw err
+        }
         const t2 = performance.now()
         return {
           ...frame,

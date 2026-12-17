@@ -150,7 +150,7 @@ function serveStream(socket, ctx, state, context) {
       const open = JSON.parse(body.toString('utf8'))
       const role = parseRole(open.role).role
       const scale = parseScale(open.scale ?? '1').id
-      const g = verifyGrant(open.grant, ctx.swarmId, { requestedRole: role })
+      const g = verifyGrant(open.grant, ctx.swarmId, { expectedKind: 'gateway', requestedRole: role })
       if (!g.ok) throw new Error(`Unauthorized: ${g.reason}`)
       if (open.grant.subject !== '*') {
         if (!open.clientPubKey || open.clientPubKey.toLowerCase() !== open.grant.subject) throw new Error('Unauthorized: subject mismatch')

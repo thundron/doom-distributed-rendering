@@ -179,9 +179,10 @@ async function runRep(rep, opts, expected) {
     pool[0].child.kill('SIGKILL')
     await Promise.all([exited(ctl1), exited(pool[0].child)])
 
-    // Controller #2 takes over at epoch 2 and renders the remaining tics at 35 Hz.
+    // Controller #2 takes over at epoch 2 with ALL 3 configured endpoints
+    // (including dead Voter #0) and renders the remaining tics at 35 Hz.
     const resumeSpawnAt = performance.now()
-    const ctl2 = spawnController(endpoints.slice(1), ['--session', sid, '--owner', 'controller-2', '--to', String(opts.frames), '--resume', '--paced'])
+    const ctl2 = spawnController(endpoints, ['--session', sid, '--owner', 'controller-2', '--to', String(opts.frames), '--resume', '--paced'])
     const sink2 = jsonLines(ctl2, 'controller 2')
     const ready2 = await sink2.until((l) => l.ready === true, 60000)
     const first = await sink2.until((l) => l.seq === opts.killAt + 1, 120000)
@@ -193,11 +194,11 @@ async function runRep(rep, opts, expected) {
     if (frames.length !== opts.frames) throw new Error(`rendered ${frames.length} frames, expected ${opts.frames}`)
 
     const matches = frames.every((f) => f.sha256 === expected[f.seq - 1])
-    const logAt120 = await readLog(endpoints.slice(1), sid)
+    const logAt120 = await readLog(endpoints, sid)
     const contiguous = logAt120.tics.every((t, i) => t.seq === i + 1) && logAt120.tics.length === opts.frames
     if (!contiguous) throw new Error('committed log is not contiguous 1..N after failover')
     const lateMs = frames.map((f) => f.lateMs)
-    const onTime = lateMs.filter((ms) => ms <= DEADLINE_MS).length
+    const steadyStateOnTime = lateMs.filter((ms) => ms <= DEADLINE_MS).length
 
     const stale = createQuorumClient({ endpoints, timeoutMs: 2000 })
     let staleRejected = false
@@ -210,17 +211,21 @@ async function runRep(rep, opts, expected) {
     }
 
     const commits = frames.map((f) => f.timing.commitMs)
+    const totals = frames.map((f) => f.timing.totalMs)
     return {
       rep,
       commit_p50_ms: percentile(commits, 0.5),
       commit_p95_ms: percentile(commits, 0.95),
+      frame_p50_ms: percentile(totals, 0.5),
+      frame_p95_ms: percentile(totals, 0.95),
       fence_ms: ready2.line.recoveryStats.fenceMs,
       engine_start_ms: ready2.line.recoveryStats.engineStartMs,
-      replay_60_ms: ready2.line.recoveryStats.replayMs,
+      replay_write_60_ms: ready2.line.recoveryStats.replayMs,
+      replay_60_plus_frame61_ms: frames2[0].timing.renderMs,
       first_resumed_frame_ms: first.at - resumeSpawnAt,
       total_recovery_ms: first.at - killedAt,
-      on_time_frames: onTime,
-      deadline_misses: frames.length - onTime,
+      steady_state_on_time_frames: steadyStateOnTime,
+      steady_state_deadline_misses: frames.length - steadyStateOnTime,
       all_120_sha256_match: matches,
       log_bytes_at_60: bytesAt60,
       log_bytes_at_120: payloadBytes(logAt120, opts.frames),
@@ -275,8 +280,11 @@ async function runFourPlayer(tics) {
 }
 
 const MEDIAN_FIELDS = [
-  'commit_p50_ms', 'commit_p95_ms', 'fence_ms', 'engine_start_ms', 'replay_60_ms', 'first_resumed_frame_ms',
-  'total_recovery_ms', 'on_time_frames', 'deadline_misses', 'log_bytes_at_60', 'log_bytes_at_120',
+  'commit_p50_ms', 'commit_p95_ms', 'frame_p50_ms', 'frame_p95_ms',
+  'fence_ms', 'engine_start_ms', 'replay_write_60_ms', 'replay_60_plus_frame61_ms',
+  'first_resumed_frame_ms', 'total_recovery_ms',
+  'steady_state_on_time_frames', 'steady_state_deadline_misses',
+  'log_bytes_at_60', 'log_bytes_at_120',
 ]
 
 export async function runBenchmark(opts) {

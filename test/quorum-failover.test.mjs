@@ -457,6 +457,104 @@ test('Raft Figure 8: adopted entry re-stamped at new epoch cannot be overwritten
   }
 })
 
+test('Bug D: unsynced voter from fence race or lost sync refuses commits and preserves acked tic', async () => {
+  const dir = await tempDir()
+  const v0 = await startLocalVoter(dir, 'bugd-0')
+  const v1 = await startLocalVoter(dir, 'bugd-1')
+  const v2 = await startLocalVoter(dir, 'bugd-2')
+  const endpoints = [v0.endpoint, v1.endpoint, v2.endpoint]
+  const ctl = createQuorumClient({ endpoints, timeoutMs: 2000 })
+  const post = async (ep, path, body) => {
+    const res = await fetch(`${ep}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return { status: res.status, body: await res.json() }
+  }
+  const ticA = encodeTicPayload({ seq: 1, forward: 10, side: 0, turn: 0, buttons: 0 })
+  const ticX = encodeTicPayload({ seq: 2, forward: 25, side: 0, turn: 0, buttons: 1 })
+  const ticY = encodeTicPayload({ seq: 2, forward: -25, side: 0, turn: 0, buttons: 2 })
+  const ticZ = encodeTicPayload({ seq: 3, forward: 5, side: 5, turn: 0, buttons: 0 })
+  try {
+    // Variant D1: same-epoch fence race (no message loss).
+    const sid1 = 'bug-d1-fence-race'
+    await ctl.createSession(sid1, 'g1')
+    await ctl.commitTic(sid1, 1, 1, ticA)
+    assert.equal((await post(endpoints[0], '/sessions/commit', {
+      sessionId: sid1, epoch: 1, seq: 2, payloadHex: ticX.toString('hex'),
+    })).status, 200)
+
+    // Concurrent epoch-2 race: g1_loser fences ONLY v0 (unsynced); g2 fences+syncs v1, v2.
+    assert.equal((await post(endpoints[0], '/sessions/fence', {
+      sessionId: sid1, newOwnerId: 'g1_loser', proposedEpoch: 2,
+    })).status, 200)
+    for (const ep of endpoints.slice(1)) {
+      assert.equal((await post(ep, '/sessions/fence', {
+        sessionId: sid1, newOwnerId: 'g2', proposedEpoch: 2,
+      })).status, 200)
+      assert.equal((await post(ep, '/sessions/sync', {
+        sessionId: sid1, epoch: 2, ownerId: 'g2', tics: [{ seq: 1, payloadHex: ticA.toString('hex') }],
+      })).status, 200)
+    }
+    const mis = await post(endpoints[0], '/sessions/sync', {
+      sessionId: sid1, epoch: 2, ownerId: 'g2', tics: [{ seq: 1, payloadHex: ticA.toString('hex') }],
+    })
+    assert.equal(mis.status, 409)
+    assert.equal(mis.body.error, 'owner_mismatch')
+
+    // g2 commits Y (seq 2) and Z (seq 3); v0 must reject with unsynced_epoch and stay at [a, X].
+    await ctl.commitTic(sid1, 2, 2, ticY)
+    await ctl.commitTic(sid1, 2, 3, ticZ)
+    const v0Snap = await httpGetJson(`${endpoints[0]}/sessions/${sid1}`)
+    assert.equal(v0Snap.status, 200)
+    assert.equal(v0Snap.body.session.syncedEpoch, 1)
+    assert.deepEqual(v0Snap.body.tics.map((t) => t.payloadHex), [ticA.toString('hex'), ticX.toString('hex')])
+
+    // Next takeover touching all 3 voters preserves acknowledged Y: [a, Y, Z].
+    const ep3 = await ctl.acquireOrFence(sid1, 'g3')
+    assert.equal(ep3.epoch, 3)
+    assert.deepEqual(
+      ep3.tics.map((t) => t.payload.toString('hex')),
+      [ticA.toString('hex'), ticY.toString('hex'), ticZ.toString('hex')],
+    )
+
+    // Variant D2: lost /sessions/sync to v0 after v0 was fenced by g2.
+    const sid2 = 'bug-d2-lost-sync'
+    await ctl.createSession(sid2, 'g1')
+    await ctl.commitTic(sid2, 1, 1, ticA)
+    assert.equal((await post(endpoints[0], '/sessions/commit', {
+      sessionId: sid2, epoch: 1, seq: 2, payloadHex: ticX.toString('hex'),
+    })).status, 200)
+    for (const ep of endpoints) {
+      assert.equal((await post(ep, '/sessions/fence', {
+        sessionId: sid2, newOwnerId: 'g2', proposedEpoch: 2,
+      })).status, 200)
+    }
+    for (const ep of endpoints.slice(1)) {
+      assert.equal((await post(ep, '/sessions/sync', {
+        sessionId: sid2, epoch: 2, ownerId: 'g2', tics: [{ seq: 1, payloadHex: ticA.toString('hex') }],
+      })).status, 200)
+    }
+    await ctl.commitTic(sid2, 2, 2, ticY)
+    await ctl.commitTic(sid2, 2, 3, ticZ)
+    const rej = await post(endpoints[0], '/sessions/commit', {
+      sessionId: sid2, epoch: 2, seq: 3, payloadHex: ticZ.toString('hex'),
+    })
+    assert.equal(rej.status, 409)
+    assert.equal(rej.body.error, 'unsynced_epoch')
+
+    const ep3b = await ctl.acquireOrFence(sid2, 'g3')
+    assert.equal(ep3b.epoch, 3)
+    assert.deepEqual(
+      ep3b.tics.map((t) => t.payload.toString('hex')),
+      [ticA.toString('hex'), ticY.toString('hex'), ticZ.toString('hex')],
+    )
+  } finally {
+    ctl.close()
+  }
+})
+
 // ---- d) Live SIGKILL failover --------------------------------------------
 
 test('SIGKILL of controller, its worker and voter 0 loses no tics and keeps 120/120 frame hashes', { timeout: 240000 }, async () => {

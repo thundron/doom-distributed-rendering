@@ -1,0 +1,522 @@
+{
+  "schema": "doomswarm/wan-physical-report/v1",
+  "run_class": "multi-host-wan-public-hyperdht",
+  "hosts": {
+    "left_and_spare": "Darwin arm64",
+    "mac_power_mode": "high-power",
+    "right_wan": "Linux x86_64 (Google Colab)"
+  },
+  "local_native_paced_120": {
+    "mode": "local",
+    "frames": 120,
+    "paced": true,
+    "switchAt": null,
+    "switchedAt": null,
+    "issuedFrames": 120,
+    "completedFrames": 120,
+    "measurement": {
+      "measuredMs": 3429.8434159999997,
+      "completedFramesPerSecond": 34.98701994388656,
+      "peakInFlight": 1,
+      "maxInFlight": 16,
+      "responseTimeoutMs": 2000,
+      "latencyMs": {
+        "count": 120,
+        "min": 0.22670899999997118,
+        "mean": 0.3843906416666777,
+        "p50": 0.3705419999996593,
+        "p95": 0.5799160000000256,
+        "p99": 0.7501669999999976,
+        "max": 0.8178340000001754
+      },
+      "skewMs": null,
+      "bySource": {
+        "local": {
+          "frames": 120,
+          "latencyMs": {
+            "count": 120,
+            "min": 0.22670899999997118,
+            "mean": 0.3843906416666777,
+            "p50": 0.3705419999996593,
+            "p95": 0.5799160000000256,
+            "p99": 0.7501669999999976,
+            "max": 0.8178340000001754
+          },
+          "responseMs": {
+            "count": 120,
+            "min": 0.2240419999999972,
+            "mean": 0.37987495833332147,
+            "p50": 0.3621250000001055,
+            "p95": 0.5757499999999709,
+            "p99": 0.7200829999999954,
+            "max": 0.8100839999999607
+          },
+          "leftResponseMs": null,
+          "rightResponseMs": null,
+          "skewMs": null
+        }
+      },
+      "pacing": {
+        "hz": 35,
+        "intervalMs": 28.571428571428573,
+        "deadlineFromScheduledIssueMs": 100,
+        "issueLatenessMs": {
+          "count": 120,
+          "min": 0.012011571428502066,
+          "mean": 0.7838554952379054,
+          "p50": 0.8381365714280946,
+          "p95": 1.2900294285709606,
+          "p99": 1.4539107142854846,
+          "max": 1.5712195714284007
+        },
+        "lateIssues": 120,
+        "onTimeFrames": 120,
+        "deadlineMisses": 0,
+        "lateCompletions": 0,
+        "expiredIncomplete": 0,
+        "abortedBeforeDeadline": 0
+      }
+    },
+    "verification": {
+      "matches": true,
+      "comparedFrames": 120,
+      "mismatchedFrames": 0,
+      "firstMismatch": null,
+      "sha256": "d33a0d8e0bc9325a617e10469f2de34e8d7eb45e08dd797a3b45cdb241736f95",
+      "referenceSha256": "d33a0d8e0bc9325a617e10469f2de34e8d7eb45e08dd797a3b45cdb241736f95",
+      "hashOrder": "palette then indices per frame, increasing seq"
+    },
+    "failure": null
+  },
+  "local_dht_split_paced_120": {
+    "mode": "split",
+    "frames": 120,
+    "paced": true,
+    "switchAt": null,
+    "switchedAt": null,
+    "issuedFrames": 120,
+    "completedFrames": 120,
+    "measurement": {
+      "measuredMs": 3433.389625,
+      "completedFramesPerSecond": 34.950883268892035,
+      "peakInFlight": 1,
+      "maxInFlight": 16,
+      "responseTimeoutMs": 2000,
+      "latencyMs": {
+        "count": 120,
+        "min": 2.941624999999476,
+        "mean": 4.9777454583333,
+        "p50": 5.032458000000133,
+        "p95": 6.100249999999505,
+        "p99": 6.563874999999825,
+        "max": 8.74758299999985
+      },
+      "skewMs": {
+        "count": 120,
+        "min": 0.07716699999991761,
+        "mean": 0.12900009166663723,
+        "p50": 0.11929099999997561,
+        "p95": 0.1950000000001637,
+        "p99": 0.26299999999991996,
+        "max": 0.2653330000002825
+      },
+      "bySource": {
+        "split": {
+          "frames": 120,
+          "latencyMs": {
+            "count": 120,
+            "min": 2.941624999999476,
+            "mean": 4.9777454583333,
+            "p50": 5.032458000000133,
+            "p95": 6.100249999999505,
+            "p99": 6.563874999999825,
+            "max": 8.74758299999985
+          },
+          "responseMs": null,
+          "leftResponseMs": {
+            "count": 120,
+            "min": 2.6594169999998485,
+            "mean": 4.904427491666653,
+            "p50": 4.9386249999997744,
+            "p95": 6.0202089999993404,
+            "p99": 6.534292000000278,
+            "max": 8.370042000000012
+          },
+          "rightResponseMs": {
+            "count": 120,
+            "min": 2.9224169999997684,
+            "mean": 4.852361499999964,
+            "p50": 4.883334000000104,
+            "p95": 5.938791999999921,
+            "p99": 6.3758340000003955,
+            "max": 8.581666999999925
+          },
+          "skewMs": {
+            "count": 120,
+            "min": 0.07716699999991761,
+            "mean": 0.12900009166663723,
+            "p50": 0.11929099999997561,
+            "p95": 0.1950000000001637,
+            "p99": 0.26299999999991996,
+            "max": 0.2653330000002825
+          }
+        }
+      },
+      "pacing": {
+        "hz": 35,
+        "intervalMs": 28.571428571428573,
+        "deadlineFromScheduledIssueMs": 100,
+        "issueLatenessMs": {
+          "count": 120,
+          "min": 0.007613428571403347,
+          "mean": 0.6969755952379993,
+          "p50": 0.6785714285715585,
+          "p95": 1.2842678571428223,
+          "p99": 1.5400419999996302,
+          "max": 1.6810651428568235
+        },
+        "lateIssues": 120,
+        "onTimeFrames": 120,
+        "deadlineMisses": 0,
+        "lateCompletions": 0,
+        "expiredIncomplete": 0,
+        "abortedBeforeDeadline": 0
+      }
+    },
+    "verification": {
+      "matches": true,
+      "comparedFrames": 120,
+      "mismatchedFrames": 0,
+      "firstMismatch": null,
+      "sha256": "d33a0d8e0bc9325a617e10469f2de34e8d7eb45e08dd797a3b45cdb241736f95",
+      "referenceSha256": "d33a0d8e0bc9325a617e10469f2de34e8d7eb45e08dd797a3b45cdb241736f95",
+      "hashOrder": "palette then indices per frame, increasing seq"
+    },
+    "failure": null
+  },
+  "split_unpaced_60": {
+    "mode": "split",
+    "frames": 60,
+    "paced": false,
+    "switchAt": null,
+    "switchedAt": null,
+    "issuedFrames": 60,
+    "completedFrames": 60,
+    "measurement": {
+      "measuredMs": 23297.496291,
+      "completedFramesPerSecond": 2.575384034857791,
+      "peakInFlight": 1,
+      "maxInFlight": 1,
+      "responseTimeoutMs": 2000,
+      "latencyMs": {
+        "count": 60,
+        "min": 378.0124159999996,
+        "mean": 388.2598673,
+        "p50": 384.6469580000012,
+        "p95": 392.4716660000013,
+        "p99": 544.5764589999999,
+        "max": 544.5764589999999
+      },
+      "skewMs": {
+        "count": 60,
+        "min": 375.4459999999999,
+        "mean": 386.4996236166667,
+        "p50": 383.182041,
+        "p95": 391.25845800000025,
+        "p99": 543.2210830000004,
+        "max": 543.2210830000004
+      },
+      "bySource": {
+        "split": {
+          "frames": 60,
+          "latencyMs": {
+            "count": 60,
+            "min": 378.0124159999996,
+            "mean": 388.2598673,
+            "p50": 384.6469580000012,
+            "p95": 392.4716660000013,
+            "p99": 544.5764589999999,
+            "max": 544.5764589999999
+          },
+          "responseMs": null,
+          "leftResponseMs": {
+            "count": 60,
+            "min": 1.1845829999983835,
+            "mean": 1.7141874499999403,
+            "p50": 1.3769159999974363,
+            "p95": 3.434667000000445,
+            "p99": 4.173166999999921,
+            "max": 4.173166999999921
+          },
+          "rightResponseMs": {
+            "count": 60,
+            "min": 377.96008299999994,
+            "mean": 388.2138110666667,
+            "p50": 384.60354099999995,
+            "p95": 392.4524160000001,
+            "p99": 544.5509170000005,
+            "max": 544.5509170000005
+          },
+          "skewMs": {
+            "count": 60,
+            "min": 375.4459999999999,
+            "mean": 386.4996236166667,
+            "p50": 383.182041,
+            "p95": 391.25845800000025,
+            "p99": 543.2210830000004,
+            "max": 543.2210830000004
+          }
+        }
+      },
+      "pacing": null
+    },
+    "verification": {
+      "matches": true,
+      "comparedFrames": 60,
+      "mismatchedFrames": 0,
+      "firstMismatch": null,
+      "sha256": "08c15ccbf51366cc6d0a406def9a74e2082dc4771002dcc0e4da0de7e3631f60",
+      "referenceSha256": "08c15ccbf51366cc6d0a406def9a74e2082dc4771002dcc0e4da0de7e3631f60",
+      "hashOrder": "palette then indices per frame, increasing seq"
+    },
+    "failure": null
+  },
+  "recovery_unpaced_60": {
+    "mode": "recovery",
+    "frames": 60,
+    "paced": false,
+    "switchAt": 31,
+    "switchedAt": 31,
+    "issuedFrames": 60,
+    "completedFrames": 60,
+    "measurement": {
+      "measuredMs": 11863.859917000002,
+      "completedFramesPerSecond": 5.057375965306586,
+      "peakInFlight": 1,
+      "maxInFlight": 1,
+      "responseTimeoutMs": 2000,
+      "latencyMs": {
+        "count": 60,
+        "min": 1.3547080000007554,
+        "mean": 197.6820757666666,
+        "p50": 6.239458000000013,
+        "p95": 388.61970799999835,
+        "p99": 544.5529999999999,
+        "max": 544.5529999999999
+      },
+      "skewMs": {
+        "count": 60,
+        "min": 0.057124999999359716,
+        "mean": 193.72900070000009,
+        "p50": 0.2604590000009921,
+        "p95": 385.21883400000024,
+        "p99": 538.5317919999998,
+        "max": 538.5317919999998
+      },
+      "bySource": {
+        "split": {
+          "frames": 30,
+          "latencyMs": {
+            "count": 30,
+            "min": 380.2805000000003,
+            "mean": 392.8138417666665,
+            "p50": 386.4364999999998,
+            "p95": 424.4648750000001,
+            "p99": 544.5529999999999,
+            "max": 544.5529999999999
+          },
+          "responseMs": null,
+          "leftResponseMs": {
+            "count": 30,
+            "min": 3.0984159999998155,
+            "mean": 5.35348336666666,
+            "p50": 5.72412500000064,
+            "p95": 6.531166999999186,
+            "p99": 7.116792000000714,
+            "max": 7.116792000000714
+          },
+          "rightResponseMs": {
+            "count": 30,
+            "min": 380.2245829999997,
+            "mean": 392.7000695333333,
+            "p50": 386.28116599999885,
+            "p95": 423.61804200000006,
+            "p99": 544.5095419999998,
+            "max": 544.5095419999998
+          },
+          "skewMs": {
+            "count": 30,
+            "min": 376.49133299999994,
+            "mean": 387.3465861666666,
+            "p50": 381.17108299999927,
+            "p95": 418.62379199999987,
+            "p99": 538.5317919999998,
+            "max": 538.5317919999998
+          }
+        },
+        "spare": {
+          "frames": 30,
+          "latencyMs": {
+            "count": 30,
+            "min": 1.3547080000007554,
+            "mean": 2.5503097666666994,
+            "p50": 1.6218750000007276,
+            "p95": 5.834582999999839,
+            "p99": 6.239458000000013,
+            "max": 6.239458000000013
+          },
+          "responseMs": null,
+          "leftResponseMs": {
+            "count": 30,
+            "min": 1.2387920000001031,
+            "mean": 2.4761139000001395,
+            "p50": 1.530624999999418,
+            "p95": 5.7757500000006985,
+            "p99": 6.006541999999172,
+            "max": 6.006541999999172
+          },
+          "rightResponseMs": {
+            "count": 30,
+            "min": 1.29254199999923,
+            "mean": 2.471176400000089,
+            "p50": 1.6064170000008744,
+            "p95": 5.597458000000188,
+            "p99": 6.199749999999767,
+            "max": 6.199749999999767
+          },
+          "skewMs": {
+            "count": 30,
+            "min": 0.057124999999359716,
+            "mean": 0.11141523333359753,
+            "p50": 0.09200000000055297,
+            "p95": 0.19320800000059535,
+            "p99": 0.2604590000009921,
+            "max": 0.2604590000009921
+          }
+        }
+      },
+      "pacing": null
+    },
+    "verification": {
+      "matches": true,
+      "comparedFrames": 60,
+      "mismatchedFrames": 0,
+      "firstMismatch": null,
+      "sha256": "08c15ccbf51366cc6d0a406def9a74e2082dc4771002dcc0e4da0de7e3631f60",
+      "referenceSha256": "08c15ccbf51366cc6d0a406def9a74e2082dc4771002dcc0e4da0de7e3631f60",
+      "hashOrder": "palette then indices per frame, increasing seq"
+    },
+    "failure": null
+  },
+  "recovery_paced_120": {
+    "mode": "recovery",
+    "frames": 120,
+    "paced": true,
+    "switchAt": 61,
+    "switchedAt": null,
+    "issuedFrames": 17,
+    "completedFrames": 1,
+    "measurement": {
+      "measuredMs": 514.6502920000003,
+      "completedFramesPerSecond": 1.9430670020877001,
+      "peakInFlight": 16,
+      "maxInFlight": 16,
+      "responseTimeoutMs": 2000,
+      "latencyMs": {
+        "count": 1,
+        "min": 397.9189580000002,
+        "mean": 397.9189580000002,
+        "p50": 397.9189580000002,
+        "p95": 397.9189580000002,
+        "p99": 397.9189580000002,
+        "max": 397.9189580000002
+      },
+      "skewMs": {
+        "count": 1,
+        "min": 389.9719580000001,
+        "mean": 389.9719580000001,
+        "p50": 389.9719580000001,
+        "p95": 389.9719580000001,
+        "p99": 389.9719580000001,
+        "max": 389.9719580000001
+      },
+      "bySource": {
+        "split": {
+          "frames": 1,
+          "latencyMs": {
+            "count": 1,
+            "min": 397.9189580000002,
+            "mean": 397.9189580000002,
+            "p50": 397.9189580000002,
+            "p95": 397.9189580000002,
+            "p99": 397.9189580000002,
+            "max": 397.9189580000002
+          },
+          "responseMs": null,
+          "leftResponseMs": {
+            "count": 1,
+            "min": 7.738749999999982,
+            "mean": 7.738749999999982,
+            "p50": 7.738749999999982,
+            "p95": 7.738749999999982,
+            "p99": 7.738749999999982,
+            "max": 7.738749999999982
+          },
+          "rightResponseMs": {
+            "count": 1,
+            "min": 397.71070800000007,
+            "mean": 397.71070800000007,
+            "p50": 397.71070800000007,
+            "p95": 397.71070800000007,
+            "p99": 397.71070800000007,
+            "max": 397.71070800000007
+          },
+          "skewMs": {
+            "count": 1,
+            "min": 389.9719580000001,
+            "mean": 389.9719580000001,
+            "p50": 389.9719580000001,
+            "p95": 389.9719580000001,
+            "p99": 389.9719580000001,
+            "max": 389.9719580000001
+          }
+        }
+      },
+      "pacing": {
+        "hz": 35,
+        "intervalMs": 28.571428571428573,
+        "deadlineFromScheduledIssueMs": 100,
+        "issueLatenessMs": {
+          "count": 17,
+          "min": 0.02214285714308062,
+          "mean": 0.6355816218488947,
+          "p50": 0.5643571428577161,
+          "p95": 1.7440892857143808,
+          "p99": 1.7440892857143808,
+          "max": 1.7440892857143808
+        },
+        "lateIssues": 17,
+        "onTimeFrames": 0,
+        "deadlineMisses": 14,
+        "lateCompletions": 1,
+        "expiredIncomplete": 13,
+        "abortedBeforeDeadline": 3
+      }
+    },
+    "verification": null,
+    "failure": {
+      "stage": "window",
+      "seq": 18,
+      "message": "paced pipeline exceeded 16 outstanding frames; stopped before command 18"
+    }
+  },
+  "frame_capture": {
+    "exit_code": 0,
+    "total_frames": 90,
+    "switch_at": 46,
+    "all_exact_match": true,
+    "mismatched_frames": 0,
+    "sha256": "730ea01c5fcfb4cea35409a5f4553fb379f248d1f132e10cf36fbd9efd3410c7",
+    "frames_dir": "doom_frames"
+  }
+}

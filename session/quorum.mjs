@@ -108,6 +108,7 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
   session_id TEXT PRIMARY KEY,
   epoch INTEGER NOT NULL,
+  synced_epoch INTEGER NOT NULL DEFAULT 1,
   owner_id TEXT NOT NULL,
   players INTEGER NOT NULL,
   created_at INTEGER NOT NULL
@@ -129,7 +130,14 @@ CREATE TABLE IF NOT EXISTS closures (
 `
 
 function sessionJson(row) {
-  return { sessionId: row.session_id, epoch: row.epoch, ownerId: row.owner_id, players: row.players, createdAt: row.created_at }
+  return {
+    sessionId: row.session_id,
+    epoch: row.epoch,
+    syncedEpoch: row.synced_epoch,
+    ownerId: row.owner_id,
+    players: row.players,
+    createdAt: row.created_at,
+  }
 }
 
 function requireString(body, field) {
@@ -173,10 +181,15 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
   const db = new DatabaseSync(dbPath)
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
   db.exec(SCHEMA)
+  const cols = new Set(db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name))
+  if (!cols.has('synced_epoch')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN synced_epoch INTEGER NOT NULL DEFAULT 1')
+  }
   const q = {
-    getSession: db.prepare('SELECT session_id, epoch, owner_id, players, created_at FROM sessions WHERE session_id = ?'),
-    insertSession: db.prepare('INSERT INTO sessions (session_id, epoch, owner_id, players, created_at) VALUES (?, 1, ?, ?, ?)'),
+    getSession: db.prepare('SELECT session_id, epoch, synced_epoch, owner_id, players, created_at FROM sessions WHERE session_id = ?'),
+    insertSession: db.prepare('INSERT INTO sessions (session_id, epoch, synced_epoch, owner_id, players, created_at) VALUES (?, 1, 1, ?, ?, ?)'),
     setEpochOwner: db.prepare('UPDATE sessions SET epoch = ?, owner_id = ? WHERE session_id = ?'),
+    setSyncedEpoch: db.prepare('UPDATE sessions SET synced_epoch = ? WHERE session_id = ?'),
     lastSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) AS last FROM tics WHERE session_id = ?'),
     getTic: db.prepare('SELECT payload FROM tics WHERE session_id = ? AND seq = ?'),
     insertTic: db.prepare('INSERT INTO tics (session_id, seq, epoch, payload) VALUES (?, ?, ?, ?)'),
@@ -260,6 +273,9 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
     if (!current) return [404, { error: 'unknown_session' }]
     if (epoch < current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
     if (epoch > current.epoch) return [409, { error: 'lagging_epoch', currentEpoch: current.epoch }]
+    if (current.synced_epoch !== current.epoch) {
+      return [409, { error: 'unsynced_epoch', currentEpoch: current.epoch, syncedEpoch: current.synced_epoch }]
+    }
     const last = q.lastSeq.get(sessionId).last
     if (seq <= last) {
       const existing = q.getTic.get(sessionId, seq)
@@ -279,6 +295,9 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
     if (!current) return [404, { error: 'unknown_session' }]
     if (epoch < current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
     if (epoch > current.epoch) return [409, { error: 'lagging_epoch', currentEpoch: current.epoch }]
+    if (current.synced_epoch !== current.epoch) {
+      return [409, { error: 'unsynced_epoch', currentEpoch: current.epoch, syncedEpoch: current.synced_epoch }]
+    }
     tx(() => q.truncateTics.run(sessionId, keepSeq))
     return [200, { ok: true, keepSeq }]
   }
@@ -286,6 +305,7 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
   function sync(body) {
     const sessionId = requireString(body, 'sessionId')
     const epoch = requireInt(body, 'epoch', 1, Number.MAX_SAFE_INTEGER)
+    const ownerId = body.ownerId === undefined ? null : requireString(body, 'ownerId')
     if (!Array.isArray(body.tics)) throw new HttpError(400, { error: 'bad_request', field: 'tics' })
     const parsed = []
     for (let i = 0; i < body.tics.length; i++) {
@@ -310,11 +330,15 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
     if (!current) return [404, { error: 'unknown_session' }]
     if (epoch < current.epoch) return [409, { error: 'stale_epoch', currentEpoch: current.epoch }]
     if (epoch > current.epoch) return [409, { error: 'lagging_epoch', currentEpoch: current.epoch }]
+    if (ownerId !== null && ownerId !== current.owner_id) {
+      return [409, { error: 'owner_mismatch', ownerId: current.owner_id }]
+    }
     tx(() => {
       q.truncateTics.run(sessionId, 0)
       for (const { seq, payload } of parsed) q.insertTic.run(sessionId, seq, current.epoch, payload)
+      q.setSyncedEpoch.run(current.epoch, sessionId)
     })
-    return [200, { ok: true, epoch: current.epoch, lastSeq: parsed.length }]
+    return [200, { ok: true, epoch: current.epoch, syncedEpoch: current.epoch, lastSeq: parsed.length }]
   }
 
   function authorized(header) {
@@ -460,8 +484,8 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
     return call(endpoint, 'POST', '/sessions/commit', { sessionId, epoch, entryEpoch, seq, payloadHex })
   }
 
-  async function syncOn(endpoint, sessionId, epoch, tics) {
-    return call(endpoint, 'POST', '/sessions/sync', { sessionId, epoch, tics })
+  async function syncOn(endpoint, sessionId, epoch, ownerId, tics) {
+    return call(endpoint, 'POST', '/sessions/sync', { sessionId, epoch, ownerId, tics })
   }
 
   async function backfill(endpoint, sessionId, epoch, fromSeq, toSeq) {
@@ -643,7 +667,7 @@ export function createQuorumClient({ endpoints, token = null, timeoutMs = 2000 }
     // replacement of adopted entries by a later epoch).
     const syncPayload = winner.map((t) => ({ seq: t.seq, payloadHex: t.payloadHex }))
     const results = await Promise.all(
-      fenced.map(({ endpoint }) => syncOn(endpoint, sessionId, proposedEpoch, syncPayload)),
+      fenced.map(({ endpoint }) => syncOn(endpoint, sessionId, proposedEpoch, newOwnerId, syncPayload)),
     )
     let synced = 0
     for (const r of results) {

@@ -1,0 +1,170 @@
+{
+  "mode": "split",
+  "frames": 120,
+  "paced": true,
+  "switchAt": null,
+  "switchedAt": null,
+  "issuedFrames": 120,
+  "completedFrames": 120,
+  "measurement": {
+    "measuredMs": 3452.240877,
+    "completedFramesPerSecond": 34.760031027811735,
+    "peakInFlight": 2,
+    "maxInFlight": 16,
+    "responseTimeoutMs": 2000,
+    "latencyMs": {
+      "count": 120,
+      "min": 17.12439500000005,
+      "mean": 20.245199749999998,
+      "p50": 20.429066000000148,
+      "p95": 21.990275999999994,
+      "p99": 28.860117000000002,
+      "max": 37.82316900000001
+    },
+    "skewMs": {
+      "count": 120,
+      "min": 0.09466700000007222,
+      "mean": 0.43460053333334464,
+      "p50": 0.28604200000017954,
+      "p95": 1.2520840000001954,
+      "p99": 1.8613350000000537,
+      "max": 3.300253999999768
+    },
+    "bySource": {
+      "split": {
+        "frames": 120,
+        "latencyMs": {
+          "count": 120,
+          "min": 17.12439500000005,
+          "mean": 20.245199749999998,
+          "p50": 20.429066000000148,
+          "p95": 21.990275999999994,
+          "p99": 28.860117000000002,
+          "max": 37.82316900000001
+        },
+        "responseMs": null,
+        "leftResponseMs": {
+          "count": 120,
+          "min": 17.00639500000011,
+          "mean": 19.941608458333345,
+          "p50": 20.057398000000035,
+          "p95": 21.72415000000001,
+          "p99": 28.682117000000005,
+          "max": 37.535627000000005
+        },
+        "rightResponseMs": {
+          "count": 120,
+          "min": 16.96989500000018,
+          "mean": 19.928370858333327,
+          "p50": 19.983482000000095,
+          "p95": 21.62194199999999,
+          "p99": 28.51686600000002,
+          "max": 37.33241799999999
+        },
+        "skewMs": {
+          "count": 120,
+          "min": 0.09466700000007222,
+          "mean": 0.43460053333334464,
+          "p50": 0.28604200000017954,
+          "p95": 1.2520840000001954,
+          "p99": 1.8613350000000537,
+          "max": 3.300253999999768
+        }
+      }
+    },
+    "pacing": {
+      "hz": 35,
+      "intervalMs": 28.571428571428573,
+      "deadlineFromScheduledIssueMs": 100,
+      "issueLatenessMs": {
+        "count": 120,
+        "min": 0.0303347142853454,
+        "mean": 0.9775912369047606,
+        "p50": 0.9425567142856153,
+        "p95": 2.1709299999999985,
+        "p99": 2.7064654285713914,
+        "max": 3.501608000000033
+      },
+      "lateIssues": 120,
+      "onTimeFrames": 120,
+      "deadlineMisses": 0,
+      "lateCompletions": 0,
+      "expiredIncomplete": 0,
+      "abortedBeforeDeadline": 0
+    }
+  },
+  "verification": {
+    "matches": true,
+    "comparedFrames": 120,
+    "mismatchedFrames": 0,
+    "firstMismatch": null,
+    "sha256": "d33a0d8e0bc9325a617e10469f2de34e8d7eb45e08dd797a3b45cdb241736f95",
+    "referenceSha256": "d33a0d8e0bc9325a617e10469f2de34e8d7eb45e08dd797a3b45cdb241736f95",
+    "hashOrder": "palette then indices per frame, increasing seq"
+  },
+  "failure": null,
+  "network": {
+    "profile": "same-region",
+    "simulated": true,
+    "links": {
+      "left": {
+        "role": "left",
+        "address": "172.28.217.5",
+        "eachWayMs": 8,
+        "addedRttMs": 16
+      },
+      "right": {
+        "role": "right",
+        "address": "172.28.217.6",
+        "eachWayMs": 8,
+        "addedRttMs": 16
+      }
+    },
+    "measurements": {
+      "left": {
+        "connectMs": 24.391903000000006,
+        "stepToFrameMs": [
+          41.272965,
+          20.295273999999992,
+          19.236730999999992,
+          20.262856999999997,
+          20.15135699999999
+        ],
+        "udxSrttMs": [
+          18,
+          18,
+          18,
+          18,
+          18
+        ],
+        "icmpRttMs": {
+          "min": 16.143,
+          "avg": 16.95,
+          "max": 18.426
+        }
+      },
+      "right": {
+        "connectMs": 28.062783000000024,
+        "stepToFrameMs": [
+          36.20833499999998,
+          17.773271000000022,
+          17.707520999999986,
+          20.44239899999991,
+          20.076897999999915
+        ],
+        "udxSrttMs": [
+          17,
+          16,
+          16,
+          16,
+          16
+        ],
+        "icmpRttMs": {
+          "min": 16.097,
+          "avg": 18.379,
+          "max": 20.376
+        }
+      }
+    }
+  }
+}

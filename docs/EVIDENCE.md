@@ -1,6 +1,6 @@
 # Benchmark Evidence Ledger
 
-This directory vendors the sanitized raw JSON benchmark logs backing Paper 1 (*Tiny Logs, Disposable State: Designing Interactive Systems for Distributed Topologies*) so every table and figure entry can be audited directly from this repository.
+This directory vendors the sanitized raw JSON benchmark logs backing the single-host and physical WAN tables and charts of Paper 1 (*Tiny Logs, Disposable State: Designing Interactive Systems for Distributed Topologies*). Per-frame latencies for the 90-tic Figure 6 filmstrip capture (`117.6 / 21.9 / 22.3 ms`) and the 240-tic native convergence / 150-frame adaptive check are summarized in the paper rather than stored per-frame in JSON.
 
 ## Single-Host Benchmarks (`data/single-host/`, Apple M4 Max)
 
@@ -14,7 +14,7 @@ This directory vendors the sanitized raw JSON benchmark logs backing Paper 1 (*T
 | `split-cross-paced.json` | Split `2/100 ms` RTT, 35 Hz paced (`n = 1`) | p50 `104.13 ms`, p95 `316.25 ms`, `0/120` on-time |
 | `recovery-cross.json` | Unpaced warm-spare switch at tic 61 (`n = 1`) | `120/120` exact |
 | `recovery-cross-paced.json` | 35 Hz warm-spare switch at tic 61 (`n = 1`) | split p50 `104.68 ms` -> spare `4.43 ms` (`60/60` on-time), `120/120` exact |
-| `quorum-failover.json` | 3-voter SQLite WAL quorum + `SIGKILL` at tic 60 (`n = 5` reps, re-run on HEAD after `synced_epoch` + atomic `/sessions/sync`) | commit p50 `1.41 ms`, p95 `1.84 ms`, fence+sync `6.79 ms`, replay `0.71 ms`, 1st resumed frame `98.4 ms`, `120/120` exact across 5/5 reps, 4P burst `1,793 tics/s` |
+| `quorum-failover.json` | 3-voter SQLite WAL quorum + `SIGKILL` at tic 60 (`n = 5` reps, recorded at `280c88f` after `synced_epoch` + atomic `/sessions/sync`) | commit p50 `1.41 ms`, p95 `1.84 ms`, fence+sync `6.79 ms`, replay `0.71 ms`, 1st resumed frame `98.4 ms`, `120/120` exact across 5/5 reps, 4P burst `1,793 tics/s` |
 
 ## Physical WAN Benchmarks (`data/wan/`, Public HyperDHT, 0 Open Inbound Ports)
 

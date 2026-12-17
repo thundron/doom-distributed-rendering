@@ -555,6 +555,71 @@ test('Bug D: unsynced voter from fence race or lost sync refuses commits and pre
   }
 })
 
+test('Bug E: duplicate or delayed sync does not roll back post-sync committed tics', async () => {
+  const dir = await tempDir()
+  const v0 = await startLocalVoter(dir, 'buge-0')
+  let v1 = await startLocalVoter(dir, 'buge-1')
+  let v2 = await startLocalVoter(dir, 'buge-2')
+  const port1 = Number(new URL(v1.endpoint).port)
+  const port2 = Number(new URL(v2.endpoint).port)
+  const endpoints = [v0.endpoint, v1.endpoint, v2.endpoint]
+  const ctl = createQuorumClient({ endpoints, timeoutMs: 2000 })
+  const post = async (ep, path, body) => {
+    const res = await fetch(`${ep}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return { status: res.status, body: await res.json() }
+  }
+  const sid = 'bug-e-duplicate-sync'
+  const ticA = encodeTicPayload({ seq: 1, forward: 10, side: 0, turn: 0, buttons: 0 })
+  const ticY = encodeTicPayload({ seq: 2, forward: -25, side: 0, turn: 0, buttons: 2 })
+  const ticZ = encodeTicPayload({ seq: 1, forward: 40, side: 0, turn: 0, buttons: 1 })
+  try {
+    await ctl.createSession(sid, 'g1')
+    await ctl.commitTic(sid, 1, 1, ticA)
+
+    // Step 1: g2 takes over at epoch 2 and syncs all 3 voters to [a].
+    const ep2 = await ctl.acquireOrFence(sid, 'g2')
+    assert.equal(ep2.epoch, 2)
+    assert.deepEqual(ep2.tics.map((t) => t.payload.toString('hex')), [ticA.toString('hex')])
+
+    // Step 2: v2 goes down; g2 commits Y (seq 2), acked by v0 and v1.
+    await v2.close()
+    await ctl.commitTic(sid, 2, 2, ticY)
+
+    // Step 3: A delayed/duplicated copy of g2's original epoch-2 sync reaches v0.
+    // It must return 200 idempotently WITHOUT wiping Y from v0.
+    const dup = await post(endpoints[0], '/sessions/sync', {
+      sessionId: sid, epoch: 2, ownerId: 'g2', tics: [{ seq: 1, payloadHex: ticA.toString('hex') }],
+    })
+    assert.equal(dup.status, 200)
+    assert.equal(dup.body.idempotent, true)
+    assert.equal(dup.body.lastSeq, 2)
+
+    // A conflicting same-epoch sync payload must be rejected with 409 already_synced.
+    const conflict = await post(endpoints[0], '/sessions/sync', {
+      sessionId: sid, epoch: 2, ownerId: 'g2', tics: [{ seq: 1, payloadHex: ticZ.toString('hex') }],
+    })
+    assert.equal(conflict.status, 409)
+    assert.equal(conflict.body.error, 'already_synced')
+
+    // Step 4: v1 goes down, v2 returns; g3 fences {v0, v2} and MUST keep Y.
+    await v1.close()
+    v2 = await startLocalVoter(dir, 'buge-2', { port: port2 })
+    const ep3 = await ctl.acquireOrFence(sid, 'g3')
+    assert.equal(ep3.epoch, 3)
+    assert.deepEqual(
+      ep3.tics.map((t) => t.payload.toString('hex')),
+      [ticA.toString('hex'), ticY.toString('hex')],
+    )
+    void port1
+  } finally {
+    ctl.close()
+  }
+})
+
 // ---- d) Live SIGKILL failover --------------------------------------------
 
 test('SIGKILL of controller, its worker and voter 0 loses no tics and keeps 120/120 frame hashes', { timeout: 240000 }, async () => {

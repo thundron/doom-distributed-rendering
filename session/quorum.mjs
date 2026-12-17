@@ -333,6 +333,18 @@ export async function startQuorumVoter({ host = '127.0.0.1', port = 0, dbPath, v
     if (ownerId !== null && ownerId !== current.owner_id) {
       return [409, { error: 'owner_mismatch', ownerId: current.owner_id }]
     }
+    if (current.synced_epoch >= current.epoch) {
+      const stored = q.allTics.all(sessionId)
+      const matchesPrefix = stored.length >= parsed.length && parsed.every((item, i) => (
+        stored[i].seq === item.seq
+        && stored[i].epoch === current.epoch
+        && Buffer.from(stored[i].payload).equals(item.payload)
+      ))
+      if (matchesPrefix) {
+        return [200, { ok: true, idempotent: true, epoch: current.epoch, syncedEpoch: current.epoch, lastSeq: stored.length }]
+      }
+      return [409, { error: 'already_synced', epoch: current.epoch, syncedEpoch: current.synced_epoch }]
+    }
     tx(() => {
       q.truncateTics.run(sessionId, 0)
       for (const { seq, payload } of parsed) q.insertTic.run(sessionId, seq, current.epoch, payload)

@@ -678,6 +678,62 @@ test('2-of-3 createSession bootstraps recovered 3rd voter on takeover and harden
   }
 })
 
+test('Bug F: wiped/empty 404 voter cannot join fence quorum and lose acknowledged tic', async () => {
+  const dir = await tempDir()
+  let v0 = await startLocalVoter(dir, 'bugf-0')
+  let v1 = await startLocalVoter(dir, 'bugf-1')
+  let v2 = await startLocalVoter(dir, 'bugf-2')
+  const port0 = Number(new URL(v0.endpoint).port)
+  const port1 = Number(new URL(v1.endpoint).port)
+  const port2 = Number(new URL(v2.endpoint).port)
+  const endpoints = [v0.endpoint, v1.endpoint, v2.endpoint]
+  const ctl = createQuorumClient({ endpoints, timeoutMs: 2000 })
+  const sid = 'bug-f-wiped-voter'
+  const ticA = encodeTicPayload({ seq: 1, forward: 10, side: 0, turn: 0, buttons: 0 })
+  const ticY = encodeTicPayload({ seq: 2, forward: -20, side: 5, turn: 0, buttons: 1 })
+  try {
+    await ctl.createSession(sid, 'g1', { players: 1 })
+    await ctl.commitTic(sid, 1, 1, ticA)
+
+    // Step 1: v2 down; commit Y acked by {v0, v1}.
+    await v2.close()
+    await ctl.commitTic(sid, 1, 2, ticY)
+
+    // Step 2: v1 loses its disk (DB wiped, restarted empty -> 404). v0 down, v2 up.
+    await v1.close()
+    for (const suffix of ['', '-wal', '-shm']) {
+      await rm(join(dir, `bugf-1.db${suffix}`), { force: true })
+    }
+    v1 = await startLocalVoter(dir, 'bugf-1', { port: port1 })
+    await v0.close()
+    v2 = await startLocalVoter(dir, 'bugf-2', { port: port2 })
+
+    // Step 3: Takeover MUST refuse safely (only v2 holds session; wiped v1 cannot join fence).
+    await assert.rejects(ctl.acquireOrFence(sid, 'g2'), QuorumUnavailableError)
+    const v1SnapBefore = await httpGetJson(`${endpoints[1]}/sessions/${sid}`)
+    assert.equal(v1SnapBefore.status, 404)
+
+    // Step 4: Once v0 returns, existing majority {v0, v2} reconciles [a, Y] and
+    // ONLY THEN re-syncs wiped v1 to epoch 2 with [a, Y].
+    v0 = await startLocalVoter(dir, 'bugf-0', { port: port0 })
+    const ep2 = await ctl.acquireOrFence(sid, 'g2')
+    assert.equal(ep2.epoch, 2)
+    assert.deepEqual(
+      ep2.tics.map((t) => t.payload.toString('hex')),
+      [ticA.toString('hex'), ticY.toString('hex')],
+    )
+    const v1SnapAfter = await httpGetJson(`${endpoints[1]}/sessions/${sid}`)
+    assert.equal(v1SnapAfter.status, 200)
+    assert.equal(v1SnapAfter.body.session.syncedEpoch, 2)
+    assert.deepEqual(
+      v1SnapAfter.body.tics.map((t) => t.payloadHex),
+      [ticA.toString('hex'), ticY.toString('hex')],
+    )
+  } finally {
+    ctl.close()
+  }
+})
+
 // ---- d) Live SIGKILL failover --------------------------------------------
 
 test('SIGKILL of controller, its worker and voter 0 loses no tics and keeps 120/120 frame hashes', { timeout: 240000 }, async () => {
